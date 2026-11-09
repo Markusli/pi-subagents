@@ -109,6 +109,11 @@ describe("orchestration mode", () => {
 		assert.match(prompt.systemPrompt, /do not replace a failed run with an ad-hoc sequence of direct children/i);
 		assert.match(prompt.systemPrompt, /action: "list", capabilities: true/i);
 		assert.match(prompt.systemPrompt, /choose a suitable role or report the routing blocker/i);
+		assert.match(prompt.systemPrompt, /smallest applicable skill from the \*advertised\* skill descriptions/i);
+		assert.match(prompt.systemPrompt, /producer\/consumer before choosing a utility/i);
+		assert.match(prompt.systemPrompt, /set the child's cwd to that repository/i);
+		assert.match(prompt.systemPrompt, /re-evaluate skills when a read-only documentation task becomes data access/i);
+		assert.match(prompt.systemPrompt, /technology name by itself does not establish skill ownership/i);
 		assert.match(prompt.systemPrompt, /keep bulk retrieval and raw evidence out of the persistent coordinator context/i);
 		assert.match(prompt.systemPrompt, /compact decision-relevant digest/i);
 		assert.match(prompt.systemPrompt, /native run lifecycle consistently/i);

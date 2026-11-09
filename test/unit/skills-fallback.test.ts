@@ -222,31 +222,32 @@ describe("skills filesystem fallback", () => {
 		assert.match(resolved[0]?.content ?? "", /Run local fallback checks\./);
 	});
 
-	it("builds lazy skill references instead of inlining full skill bodies", () => {
-		makeProjectSkill(tempDir, "lazy-skill", "This body should stay out of the system prompt.");
+	it("preloads resolved skill instructions into the child system prompt", () => {
+		makeProjectSkill(tempDir, "preloaded-skill", "Load this skill before any domain work.\nRead [reference](references/check.md).");
 
-		const { resolved, missing } = resolveSkills(["lazy-skill"], tempDir);
+		const { resolved, missing } = resolveSkills(["preloaded-skill"], tempDir);
 		assert.deepEqual(missing, []);
 
 		const injection = buildSkillInjection(resolved);
-		assert.match(injection, /The following configured skills are available to this subagent/);
-		assert.match(injection, /Use the read tool to load a skill's file/);
+		assert.match(injection, /configured skill instructions were loaded from disk/);
 		assert.match(injection, /<available_skills>/);
-		assert.match(injection, /<name>lazy-skill<\/name>/);
+		assert.match(injection, /<name>preloaded-skill<\/name>/);
 		assert.match(injection, /<description>Test description<\/description>/);
-		assert.match(injection, /<location>.*lazy-skill.*SKILL\.md<\/location>/);
-		assert.doesNotMatch(injection, /This body should stay out/);
-		assert.doesNotMatch(injection, /<skill name=/);
+		assert.match(injection, /<location>.*preloaded-skill.*SKILL\.md<\/location>/);
+		assert.match(injection, /<instructions><!\[CDATA\[\nLoad this skill before any domain work\./);
+		assert.match(injection, /Read \[reference\]\(references\/check\.md\)/);
+		assert.doesNotMatch(injection, /Use the read tool to load a skill's file/);
 	});
 
-	it("escapes XML-sensitive skill metadata in lazy references", () => {
-		makeProjectSkill(tempDir, "amp&skill", "Body", "Use A & B <carefully>");
+	it("escapes XML-sensitive metadata while preserving literal skill instructions", () => {
+		makeProjectSkill(tempDir, "amp&skill", "Use a <tag> & keep ]]> intact.", "Use A & B <carefully>");
 
 		const { resolved } = resolveSkills(["amp&skill"], tempDir);
 		const injection = buildSkillInjection(resolved);
 		assert.match(injection, /<name>amp&amp;skill<\/name>/);
 		assert.match(injection, /<description>Use A &amp; B &lt;carefully&gt;<\/description>/);
 		assert.match(injection, /amp&amp;skill[\\/]SKILL\.md/);
+		assert.match(injection, /Use a <tag> & keep \]\]\]\]><!\[CDATA\[> intact\./);
 	});
 
 	it("does not expose pi-subagents as a child-injectable skill", () => {

@@ -749,9 +749,8 @@ export function buildSkillInjection(skills: ResolvedSkill[]): string {
 	if (visibleSkills.length === 0) return "";
 
 	const lines = [
-		"The following configured skills are available to this subagent.",
-		"Use the read tool to load a skill's file when the task matches its description.",
-		"When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.",
+		"The following configured skill instructions were loaded from disk before this subagent started. Follow them when applicable.",
+		"Resolve relative references against each skill's location (the SKILL.md directory); read supporting files only when needed.",
 		"",
 		"<available_skills>",
 	];
@@ -760,6 +759,9 @@ export function buildSkillInjection(skills: ResolvedSkill[]): string {
 		lines.push(`    <name>${escapeXmlText(skill.name)}</name>`);
 		lines.push(`    <description>${escapeXmlText(skill.description ?? "")}</description>`);
 		lines.push(`    <location>${escapeXmlText(skill.path)}</location>`);
+		lines.push("    <instructions><![CDATA[");
+		lines.push(skill.content.replaceAll("]]>", "]]]]><![CDATA[>"));
+		lines.push("    ]]></instructions>");
 		lines.push("  </skill>");
 	}
 	lines.push("</available_skills>");

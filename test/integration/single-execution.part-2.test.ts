@@ -3439,6 +3439,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		const prompt = readCall().systemPrompts.map((record) => record.text ?? "").join("\n");
 		assert.match(prompt, /local skill description/);
 		assert.match(prompt, new RegExp(escapeRegExp(skillFile)));
+		assert.match(prompt, /<instructions><!\[CDATA\[\nLocal skill body/);
 	});
 
 	it("falls back to the runtime cwd when the task cwd lacks a skill", async () => {

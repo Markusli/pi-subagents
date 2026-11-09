@@ -2244,6 +2244,7 @@ syncBuiltinESMExports();
 		await waitForAsyncResultFile(id);
 		const call = await waitForMockPiCall(mockPi, 0);
 		assert.match(call.systemPrompts.map((record) => record.text ?? "").join("\n"), /async local skill/);
+		assert.match(call.systemPrompts.map((record) => record.text ?? "").join("\n"), /<instructions><!\[CDATA\[\nLocal skill body/);
 	});
 
 	it("isolates agent-local skills between background parallel chain children", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {

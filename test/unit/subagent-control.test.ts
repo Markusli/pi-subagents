@@ -18,15 +18,12 @@ const config = resolveControlConfig(undefined, {
 });
 
 describe("subagent control attention state", () => {
-	it("notifies once for each distinct long-open tool call even when notice text matches", () => {
+	it("deduplicates a long-open tool call without conflating distinct calls", () => {
 		const seen = new Set<string>();
-		const event = buildControlEvent({ to: "needs_attention", runId: "run", agent: "worker", reason: "tool_open_threshold", currentTool: "bash", toolCallId: "first" });
+		const event = buildControlEvent({ to: "needs_attention", runId: "run", agent: "worker", reason: "tool_open_threshold", currentTool: "read", toolCallId: "first" });
 		assert.equal(claimControlNotification(resolveControlConfig(), event, seen), true);
 		assert.equal(claimControlNotification(resolveControlConfig(), { ...event, ts: event.ts + 1000 }, seen), false);
 		assert.equal(claimControlNotification(resolveControlConfig(), { ...event, toolCallId: "second" }, seen), true);
-		const notice = formatControlNoticeMessage({ ...event, index: 2 });
-		assert.match(notice, /"action":"command.cancel","id":"run","index":2,"toolCallId":"first"/);
-		assert.match(notice, /"action":"command.yield"/);
 	});
 
 	it("marks a run as needing attention only after the idle threshold", () => {
@@ -136,13 +133,16 @@ describe("subagent control attention state", () => {
 		assert.equal(deriveActivityState({ config: recovered, startedAt: 0, turnCount: 1, thinking: "high", now: 90_001 }), "needs_attention");
 	});
 
-	it("marks non-exempt open tools for attention at the active threshold", () => {
+	it("keeps long Bash calls informational but escalates other non-exempt open tools", () => {
 		const defaults = resolveControlConfig();
 
 		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "bash", currentToolStartedAt: 0, now: 239_999 }), false);
-		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "bash", currentToolStartedAt: 0, now: 240_000 }), true);
+		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "bash", currentToolStartedAt: 0, now: 999_999 }), false);
+		assert.equal(nextLongRunningTrigger(defaults, { startedAt: 0, now: 240_000, turns: 1, tokens: 1 }), "time_threshold");
+		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "read", currentToolStartedAt: 0, now: 239_999 }), false);
+		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "read", currentToolStartedAt: 0, now: 240_000 }), true);
 		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "contact_supervisor", currentToolStartedAt: 0, now: 999_999 }), false);
-		assert.equal(shouldEmitOpenToolAttention({ config: { ...defaults, enabled: false }, currentTool: "bash", currentToolStartedAt: 0, now: 999_999 }), false);
+		assert.equal(shouldEmitOpenToolAttention({ config: { ...defaults, enabled: false }, currentTool: "read", currentToolStartedAt: 0, now: 999_999 }), false);
 	});
 
 	it("supports opt-in turn and token long-running thresholds", () => {
@@ -218,44 +218,7 @@ describe("subagent control attention state", () => {
 		assert.doesNotMatch(message, /Wait:/);
 	});
 
-	it("formats open-tool attention notices with tool facts", () => {
-		const event = buildControlEvent({
-			to: "needs_attention",
-			runId: "78f659a3",
-			agent: "worker",
-			reason: "tool_open_threshold",
-			message: "worker has had tool 'bash' open for 240s",
-			currentTool: "bash",
-			currentToolDurationMs: 240_000,
-			currentPath: "scripts/run-tests.sh",
-		});
-
-		const message = formatControlNoticeMessage(event, "subagent-worker-78f659a3");
-
-		assert.match(message, /worker has had tool 'bash' open for 240s/);
-		assert.match(message, /Facts: tool bash 240s \| path scripts\/run-tests\.sh/);
-		assert.match(message, /Inspect the running command and recent output/);
-		assert.match(message, /A queued steer does not cancel an in-flight bash call/);
-		assert.match(message, /dev server or watch command/);
-		assert.match(message, /Elapsed time alone does not prove/);
-		assert.match(message, /yield a needed persistent command or cancel the exact incorrect command/);
-		assert.match(message, /Transcript: subagent\(\{ action: "status", id: "78f659a3", view: "transcript" \}\)/);
-		assert.doesNotMatch(message, /live async nudge|live nested nudge|Interrupt:|Direct intercom target:/);
-		assert.match(formatControlIntercomMessage(event), /A queued steer does not cancel an in-flight bash call/);
-	});
-
-	it("scopes open-bash transcript inspection to the selected child without suggesting a run-wide interrupt", () => {
-		const event = buildControlEvent({
-			to: "needs_attention", runId: "parallel-run", agent: "worker", index: 2,
-			reason: "tool_open_threshold", currentTool: "bash",
-		});
-		const message = formatControlNoticeMessage(event);
-		assert.match(message, /Transcript: subagent\(\{ action: "status", id: "parallel-run", view: "transcript", index: 2 \}\)/);
-		assert.match(message, /interrupt is run-scoped and may affect siblings/);
-		assert.doesNotMatch(message, /subagent\(\{ action: "interrupt"/);
-	});
-
-	it("preserves nudge guidance for other tools and bash notices unrelated to an open call", () => {
+	it("preserves nudge guidance for open non-Bash tools and genuine Bash failures", () => {
 		for (const input of [
 			{ reason: "tool_open_threshold" as const, currentTool: "read" },
 			{ reason: "tool_failures" as const, currentTool: "bash" },
@@ -263,7 +226,6 @@ describe("subagent control attention state", () => {
 			const event = buildControlEvent({ to: "needs_attention", runId: "run-1", agent: "worker", ...input });
 			const message = formatControlNoticeMessage(event);
 			assert.match(message, /Top-level live async nudge:/);
-			assert.doesNotMatch(message, /A queued steer does not cancel/);
 		}
 	});
 

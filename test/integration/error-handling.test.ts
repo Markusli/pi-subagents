@@ -263,7 +263,7 @@ describe("runSync error handling", { skip: !piAvailable ? "pi packages not avail
 		assert.equal(abortCalls, 1);
 	});
 
-	it("emits foreground open-tool attention for an earlier overlapping tool", async () => {
+	it("keeps a long foreground Bash call informational after an overlapping tool ends", async () => {
 		mockPi.onCall({
 			steps: [
 				{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-1", toolName: "bash", args: { command: "sleep 2" } }] },
@@ -283,23 +283,23 @@ describe("runSync error handling", { skip: !piAvailable ? "pi packages not avail
 
 		const result = await runSync(tempDir, agents, "slow", "Wait", {
 			runId: "foreground-overlap-attention",
-			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 100, notifyOn: ["needs_attention"] },
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 100, notifyOn: ["active_long_running", "needs_attention"] },
 			onControlEvent: (event: { type?: string; reason?: string; currentTool?: string; message?: string }) => controlEvents.push(event),
 		});
 
-		const attention = controlEvents.find((event) => event.reason === "tool_open_threshold");
+		const informational = controlEvents.find((event) => event.type === "active_long_running");
 		assert.equal(result.exitCode, 0);
-		assert.equal(attention?.type, "needs_attention");
-		assert.equal(attention?.currentTool, "bash");
-		assert.match(attention?.message ?? "", /tool 'bash' open/);
+		assert.equal(informational?.reason, "time_threshold");
+		assert.equal(informational?.currentTool, "bash");
+		assert.equal(controlEvents.some((event) => event.type === "needs_attention"), false);
 	});
 
-	it("emits attention once per long-open foreground call after an earlier attention state", async () => {
+	it("emits attention once per long-open non-Bash call after an earlier attention state", async () => {
 		mockPi.onCall({ steps: [
-			{ jsonl: [{ type: "tool_execution_start", toolCallId: "first", toolName: "bash", args: { command: "sleep 2" } }] },
-			{ delay: 1600, jsonl: [{ type: "tool_execution_end", toolCallId: "first", toolName: "bash" }, events.toolResult("bash", "done")] },
-			{ jsonl: [{ type: "tool_execution_start", toolCallId: "second", toolName: "bash", args: { command: "sleep 2" } }] },
-			{ delay: 1600, jsonl: [{ type: "tool_execution_end", toolCallId: "second", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "first", toolName: "read", args: { path: "one.txt" } }] },
+			{ delay: 1600, jsonl: [{ type: "tool_execution_end", toolCallId: "first", toolName: "read" }, events.toolResult("read", "done")] },
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "second", toolName: "read", args: { path: "two.txt" } }] },
+			{ delay: 1600, jsonl: [{ type: "tool_execution_end", toolCallId: "second", toolName: "read" }, events.toolResult("read", "done"), events.assistantMessage("Done")] },
 		] });
 		const notices: Array<{ reason?: string; toolCallId?: string }> = [];
 		const result = await runSync(tempDir, makeAgentConfigs(["worker"]), "worker", "Run commands", {
@@ -311,14 +311,14 @@ describe("runSync error handling", { skip: !piAvailable ? "pi packages not avail
 		assert.deepEqual(notices.filter((event) => event.reason === "tool_open_threshold").map((event) => event.toolCallId), ["first", "second"]);
 	});
 
-	it("emits attention once for each overlapping long-open foreground call", async () => {
+	it("emits attention once for each overlapping long-open non-Bash call", async () => {
 		mockPi.onCall({ steps: [
-			{ jsonl: [{ type: "tool_execution_start", toolCallId: "first", toolName: "bash", args: { command: "sleep 3" } }] },
-			{ delay: 50, jsonl: [{ type: "tool_execution_start", toolCallId: "second", toolName: "bash", args: { command: "sleep 3" } }] },
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "first", toolName: "read", args: { path: "one.txt" } }] },
+			{ delay: 50, jsonl: [{ type: "tool_execution_start", toolCallId: "second", toolName: "read", args: { path: "two.txt" } }] },
 			{ delay: 2600, jsonl: [
-				{ type: "tool_execution_end", toolCallId: "first", toolName: "bash" },
-				{ type: "tool_execution_end", toolCallId: "second", toolName: "bash" },
-				events.toolResult("bash", "done"),
+				{ type: "tool_execution_end", toolCallId: "first", toolName: "read" },
+				{ type: "tool_execution_end", toolCallId: "second", toolName: "read" },
+				events.toolResult("read", "done"),
 				events.assistantMessage("Done"),
 			] },
 		] });

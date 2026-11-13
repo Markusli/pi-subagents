@@ -47,6 +47,23 @@ function makeRecorder() {
 }
 
 describe("subagent control notice delivery", () => {
+	it("does not wake the parent for an informational long-running async tool", () => {
+		const recorder = makeRecorder();
+		handleSubagentControlNotice({
+			pi: recorder.pi,
+			state: makeState(),
+			visibleControlNotices: new Set(),
+			details: {
+				source: "async",
+				event: needsAttentionEvent({
+					type: "active_long_running", to: "active_long_running", reason: "time_threshold",
+					currentTool: "bash", currentToolDurationMs: 240_000,
+				}),
+			},
+		});
+		assert.deepEqual(recorder.sent, []);
+	});
+
 	it("delivers async needs-attention notices immediately", () => {
 		const state = makeState();
 		const recorder = makeRecorder();

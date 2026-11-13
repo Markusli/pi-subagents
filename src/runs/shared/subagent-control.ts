@@ -118,7 +118,9 @@ export function shouldEmitOpenToolAttention(input: {
 	now?: number;
 }): boolean {
 	if (!input.config.enabled || !input.currentTool || input.currentToolStartedAt === undefined) return false;
-	if (isToolTimeoutExempt(input.currentTool)) return false;
+	// Bash can legitimately run for hours (tests, exports, servers, and wait loops).
+	// Its duration is visible through active_long_running, not a parent wake-up.
+	if (input.currentTool === "bash" || isToolTimeoutExempt(input.currentTool)) return false;
 	const now = input.now ?? Date.now();
 	return Math.max(0, now - input.currentToolStartedAt) >= input.config.activeNoticeAfterMs;
 }
@@ -247,18 +249,6 @@ export function formatControlNoticeMessage(event: ControlEvent, childIntercomTar
 			childIntercomTarget ? `Direct intercom target: ${childIntercomTarget}` : undefined,
 			status,
 			`Interrupt: subagent({ action: "interrupt", id: "${runTarget}" })`,
-		]);
-	}
-
-	if (event.reason === "tool_open_threshold" && event.currentTool === "bash") {
-		const command = (label: string, action: string) => `${label}: subagent(${JSON.stringify({ action, id: runTarget, ...(event.index !== undefined ? { index: event.index } : {}), toolCallId: event.toolCallId })})`;
-		return lines([
-			...head("Subagent needs attention"),
-			"Hint: Inspect the running command and recent output before nudging. A queued steer does not cancel an in-flight bash call. A dev server or watch command may intentionally never return. Elapsed time alone does not prove the command is stuck.",
-			"Recovery: For a local Pi child explicitly granted subagent_command, yield a needed persistent command or cancel the exact incorrect command, then steer the child. Query command.status to confirm the result. If command controls are unavailable, inspect partial changes and interruption scope before interrupt/resume; interrupt is run-scoped and may affect siblings.",
-			...(event.toolCallId ? [command("Command", "command.status"), command("Yield", "command.yield"), command("Cancel", "command.cancel")] : []),
-			status,
-			`Transcript: subagent({ action: "status", id: "${runTarget}", view: "transcript"${event.index !== undefined ? `, index: ${event.index}` : ""} })`,
 		]);
 	}
 

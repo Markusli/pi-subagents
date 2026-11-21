@@ -5624,4 +5624,70 @@ Answer only from the supplied synthetic text.
 		fs.rmSync(resultPath, { force: true });
 	});
 
+
+	it("binds action preflight to the exact foreground launch and rejects mismatch before child creation", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+		const agentName = `bound-preflight-${Date.now().toString(36)}`;
+		const task = "Return a bound result.";
+		const agentPath = path.join(tempDir, ".pi", "agents", `${agentName}.md`);
+		fs.mkdirSync(path.dirname(agentPath), { recursive: true });
+		fs.writeFileSync(agentPath, `---\nname: ${agentName}\ndescription: Bound preflight worker\ntools:\n  - read\n---\nAnswer from the task only.\n`, "utf-8");
+		const discovered = discoverAgents(tempDir).agents.find((agent) => agent.name === agentName);
+		assert.ok(discovered, "expected temporary agent definition to be discovered");
+		const executor = makeExecutor([discovered]);
+		const ctx = makeMinimalCtx(tempDir);
+		const sessionFile = path.join(tempDir, "bound-preflight-parent.jsonl");
+		fs.writeFileSync(sessionFile, "", "utf-8");
+		ctx.sessionManager.getSessionFile = () => sessionFile;
+		const artifactDir = path.join(tempDir, "subagent-artifacts");
+		const readPath = path.join(tempDir, "bound-preflight-input.txt");
+		fs.writeFileSync(readPath, "bound input\n", "utf-8");
+		const launch = {
+			agent: agentName,
+			task,
+			context: "fresh" as const,
+			model: "mock/model",
+			skill: false,
+			// Runtime read instructions decorate the child prompt but are outside the
+			// preflight-known caller task projection, so they must not perturb binding.
+			reads: [readPath],
+			output: false,
+			artifacts: true,
+			intercomBridge: { mode: "off" as const },
+		};
+		const preflightResult = await executor.execute("preflight-bound", {
+			...launch,
+			action: "preflight",
+			requiredTools: ["read"],
+			expectedWorkspace: tempDir,
+		}, new AbortController().signal, undefined, ctx);
+		assert.equal(preflightResult.isError, undefined, preflightResult.content[0]?.text);
+		const preflight = JSON.parse(preflightResult.content[0]?.text ?? "{}") as { ok?: boolean; contract?: { launchContractDigest?: string } };
+		assert.equal(preflight.ok, true);
+		const digest = preflight.contract?.launchContractDigest;
+		assert.match(digest ?? "", /^[0-9a-f]{64}$/);
+
+		const beforeMismatch = mockPi.sessions.length;
+		const mismatched = await executor.execute("launch-stale", { ...launch, expectedLaunchContractDigest: "0".repeat(64) }, new AbortController().signal, undefined, ctx);
+		assert.equal(mismatched.isError, true);
+		assert.match(mismatched.content[0]?.text ?? "", /Launch contract changed after preflight/);
+		assert.equal(mockPi.sessions.length, beforeMismatch, "mismatched digest must reject before child-session creation");
+		assert.equal(fs.existsSync(artifactDir), false, "mismatched digest must reject before creating foreground artifacts");
+
+		const beforeMatch = mockPi.sessions.length;
+		mockPi.onCall({ output: "bound result" });
+		const matched = await executor.execute("launch-bound", { ...launch, expectedLaunchContractDigest: digest }, new AbortController().signal, undefined, ctx);
+		assert.equal(matched.isError, undefined, matched.content[0]?.text);
+		assert.equal(mockPi.sessions.length, beforeMatch + 1, "matching digest must start exactly one child");
+		assert.equal(matched.details.results[0]?.launchContractDigest, digest);
+		assert.equal(fs.existsSync(artifactDir), true, "admitted launch should retain normal foreground artifact behavior");
+
+		const preflightWithExpectation = await executor.execute("preflight-with-expectation", {
+			...launch,
+			action: "preflight",
+			expectedLaunchContractDigest: "0".repeat(64),
+		}, new AbortController().signal, undefined, ctx);
+		assert.equal(preflightWithExpectation.isError, true);
+		assert.match(preflightWithExpectation.content[0]?.text ?? "", /preflight.*does not accept expectedLaunchContractDigest/i);
+		assert.equal(mockPi.sessions.length, beforeMatch + 1, "preflight misuse must not start a child");
+	});
 });

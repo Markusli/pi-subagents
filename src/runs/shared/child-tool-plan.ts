@@ -341,6 +341,9 @@ export function resolvePiLaunchToolPlan(
 	const excludeTools = [...new Set((input.excludeTools ?? []).map((tool) => tool.trim()).filter(Boolean))];
 	const excludedToolSet = new Set(excludeTools);
 	const effectiveDeclaredBuiltinTools = declaredBuiltinTools.filter((tool) => !excludedToolSet.has(tool));
+	if (input.requireReadTool && excludedToolSet.has("read")) {
+		throw new Error("Bound skills require the native 'read' tool for supporting files, but this launch explicitly excludes it.");
+	}
 	const fanoutAuthorized = effectiveDeclaredBuiltinTools.includes("subagent") || (
 		input.allowNestedSubagents === true &&
 		!excludedToolSet.has("subagent") &&
@@ -383,6 +386,9 @@ export function resolvePiLaunchToolPlan(
 		input.tools !== undefined ||
 		(input.mcpDirectTools?.length ?? 0) > 0 ||
 		allowedToolSet !== undefined;
+	if (input.requireReadTool && explicitToolAllowlist && !effectiveDeclaredBuiltinTools.includes("read")) {
+		throw new Error("Bound skills require the native 'read' tool for supporting files, but this launch's explicit tool policy does not provide it.");
+	}
 	const internalTools = (input.structuredOutput ? ["structured_output"] : []).filter((tool) => !excludedToolSet.has(tool));
 	const effectiveToolAllowlist = [
 		...new Set([

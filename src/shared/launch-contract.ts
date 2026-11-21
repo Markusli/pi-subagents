@@ -25,6 +25,31 @@ export function stableJsonDigest(value: unknown): string {
 	return createHash("sha256").update(stableJson(value)).digest("hex");
 }
 
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/** Validate the optional preflight binding before it reaches a launch path. */
+export function validateExpectedLaunchContractDigest(value: string | undefined): string | undefined {
+	if (value === undefined) return undefined;
+	if (!SHA256_HEX.test(value)) return "expectedLaunchContractDigest must be a 64-character lowercase SHA-256 hex digest.";
+	return undefined;
+}
+
+/**
+ * Compare a preflight binding against the exact final live binding.
+ *
+ * The expectation is deliberately not part of LaunchBindingInput; it
+ * authenticates the recomputed binding instead of influencing it.
+ */
+export function expectedLaunchContractDigestError(expected: string | undefined, actual: string | undefined): string | undefined {
+	const invalid = validateExpectedLaunchContractDigest(expected);
+	if (invalid) return invalid;
+	if (expected !== undefined && actual === undefined) return "Launch contract could not be recomputed before child start; refusing a digest-bound launch.";
+	if (expected !== undefined && expected !== actual) {
+		return "Launch contract changed after preflight: expected " + expected + ", resolved " + actual + ". Refusing to start the child.";
+	}
+	return undefined;
+}
+
 function fileDigest(filePath: string): string | undefined {
 	try {
 		return createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");

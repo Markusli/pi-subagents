@@ -134,7 +134,8 @@ import {
 } from "../shared/worktree.ts";
 import { findModelInfo, qualifyModelWithProvider, resolveEffectiveThinking, splitKnownThinkingSuffix } from "../../shared/model-info.ts";
 import { assertThinkingWithinCeiling } from "../../shared/thinking-ceiling.ts";
-import { resolveLaunchBinding } from "../../shared/launch-contract.ts";
+import { expectedLaunchContractDigestError, resolveLaunchBinding } from "../../shared/launch-contract.ts";
+import { validateResolvedSkillAdmission } from "../shared/launch-admission.ts";
 import { writeInitialProgressFile } from "../../shared/settings.ts";
 import { resolveSubagentIntercomTarget } from "../../intercom/intercom-bridge.ts";
 import { acceptanceFailureMessage, aggregateAcceptanceReport, buildSkippedAcceptanceLedger, captureStagedIndexBaseline, evaluateAcceptance, formatAcceptancePrompt, resolveAcceptanceReportMode, resolveEffectiveAcceptance, stripAcceptanceReport, typedVerifyOutput } from "../shared/acceptance.ts";
@@ -910,6 +911,14 @@ export async function runSingleStepInner(
 		};
 	};
 
+	if (step.runner?.type === "external-cli" || step.runner?.type === "external-job") {
+		// The parent's resolved binding is final for these runners; verify the persisted
+		// digest before any external process or placement can start.
+		const externalLaunchContractError = expectedLaunchContractDigestError(step.expectedLaunchContractDigest, step.launchContractDigest);
+		if (externalLaunchContractError) {
+			return { agent: step.agent, output: externalLaunchContractError, error: externalLaunchContractError, exitCode: 1, context: step.context, launchContractDigest: step.launchContractDigest };
+		}
+	}
 	if (step.runner?.type === "external-cli") {
 		const externalCwd = step.machine?.cwd ?? step.cwd ?? ctx.cwd;
 		const externalAbortSignal = combinedAbortSignal([ctx.timeoutSignal, ctx.stopSignal]);
@@ -1185,6 +1194,18 @@ export async function runSingleStepInner(
 				structuredOutputSchema: step.structuredOutputSchema,
 				extensionBindings,
 			}).launchContractDigest;
+		}
+		const launchContractError = expectedLaunchContractDigestError(step.expectedLaunchContractDigest, actualLaunchContractDigest);
+		if (launchContractError) {
+			return { agent: step.agent, output: launchContractError, error: launchContractError, exitCode: 1, context: step.context, launchContractDigest: actualLaunchContractDigest };
+		}
+		if (step.boundSkills?.length) {
+			// The parent admitted these exact resolved paths; re-check the persisted
+			// snapshot instead of re-resolving names, which could bind a new snapshot.
+			const skillAdmission = validateResolvedSkillAdmission({ agent: { name: step.agent, runner: step.runner }, resolvedSkills: step.boundSkills });
+			if (skillAdmission) {
+				return { agent: step.agent, output: skillAdmission.message, error: skillAdmission.message, exitCode: 1, context: step.context, launchContractDigest: actualLaunchContractDigest };
+			}
 		}
 		capabilityAudit = attemptCapabilityAudit;
 		// Each attempt rewrites the step output log; synchronous appends keep a

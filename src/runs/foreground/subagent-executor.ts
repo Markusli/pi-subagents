@@ -114,6 +114,7 @@ import { formatNestedRunStatusLines } from "../shared/nested-render.ts";
 import { isStoppableAsyncStatusStep, resolveAsyncStatusChild } from "../shared/child-identity.ts";
 import { inspectSubagentStatus } from "../background/run-status.ts";
 import { getExternalJobProvider } from "../../api/external-job-provider.ts";
+import { resolveSubagentLaunchContract } from "../../api/preflight.ts";
 import { externalJobFollowUpRequestDigest, externalJobFollowUpRequestId, externalJobFollowUpRunId, externalJobPromptDigest, externalJobStableJson } from "../shared/external-job-runner.ts";
 import { externalCliReceiptMetadata, normalizeExternalCliRunnerStatus } from "../shared/external-cli-contract.ts";
 import { formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../shared/herdr-machine.ts";
@@ -308,6 +309,12 @@ interface TaskParam {
 
 export interface SubagentParamsLike {
 	action?: string;
+	/** Validation-only host assertions accepted by action:preflight. */
+	requiredSkills?: string[];
+	requiredTools?: string[];
+	expectedWorkspace?: string;
+	/** Binding returned by action:preflight; valid only on a real single-child launch. */
+	expectedLaunchContractDigest?: string;
 	id?: string;
 	runId?: string;
 	dir?: string;
@@ -2316,6 +2323,13 @@ async function resumeAsyncRun(input: {
 	if (agentConfig.launcher !== undefined && !lookupRunnerLauncher(input.deps.config.runnerLaunchers, agentConfig.launcher)) {
 		return { content: [{ type: "text", text: `Cannot resume: run '${target.runId}' uses launcher '${agentConfig.launcher}', which is no longer defined in runnerLaunchers in the user subagent config.` }], isError: true, details: { mode: "management", results: [] } };
 	}
+	const resumeTimeout = resolveForegroundTimeout(
+		input.params,
+		input.absoluteDeadlineAt === undefined ? agentConfig.defaultTimeoutMs : undefined,
+	);
+	if (resumeTimeout.error) {
+		return { content: [{ type: "text", text: `Cannot resume: ${resumeTimeout.error}` }], isError: true, details: { mode: "management", results: [] } };
+	}
 	const runId = randomUUID();
 	const topLevelResume = depth === 0 && !inheritedNestedRoute(input.deps) && !input.params.workflowParentRunId;
 	let activeAsyncCapacity: ActiveAsyncCapacityHandle | undefined;
@@ -2370,7 +2384,9 @@ async function resumeAsyncRun(input: {
 			currentModel: parentModel,
 			scopedModelIds: scopedModelIdsFromContext(input.ctx),
 			knownProviders: knownModelProviders(input.ctx.modelRegistry),
-			modelScope,
+			// This child already passed launch-time model admission. Resume the
+			// persisted model contract instead of reinterpreting it through current
+			// modelScope. Fresh attach-chain steps keep the current scope above.
 			// Absence in the retained contract is meaningful; never acquire current aliases.
 			modelResponseAliases: recoveryDescriptor ? recoveryDescriptor.modelResponseAliases : foregroundContract?.modelResponseAliases,
 			runnerLaunchers: input.deps.config.runnerLaunchers,
@@ -2428,7 +2444,7 @@ async function resumeAsyncRun(input: {
 		...(outputSchema ? { structuredOutputSchema: outputSchema } : {}),
 		...(recoveryDescriptor?.skills ? { skills: [...recoveryDescriptor.skills] } : {}),
 		...(acceptance !== undefined ? { acceptance } : {}),
-		...(input.params.timeoutMs !== undefined ? { timeoutMs: input.params.timeoutMs } : {}),
+		...(resumeTimeout.timeoutMs !== undefined ? { timeoutMs: resumeTimeout.timeoutMs } : {}),
 		...(input.absoluteDeadlineAt !== undefined ? { absoluteDeadlineAt: input.absoluteDeadlineAt } : {}),
 		...(input.params.toolBudget !== undefined ? { toolBudget: input.params.toolBudget } : {}),
 		// Recovery descriptors, remembered foreground runs, and current workflow roots
@@ -3708,6 +3724,8 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 			toolCallId: data.toolCallId,
 			agent: params.agent!,
 			task: shouldForkAgent(contextPolicy, params.agent!) ? wrapForkTask(params.task ?? "") : (params.task ?? ""),
+			launchBindingTask: params.task ?? "",
+			expectedLaunchContractDigest: params.expectedLaunchContractDigest,
 			goal: params.task ?? "",
 			agentConfig: a,
 			recoveryAgentConfig: data.recoveryAgents.find((agent) => agent.name === params.agent),
@@ -4473,6 +4491,8 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 			runFanoutBudget: params.runFanoutAdmitted ? data.runFanoutBudget : { ...data.runFanoutBudget, parentPath: `${data.runFanoutBudget.parentPath ? `${data.runFanoutBudget.parentPath}/` : ""}single` },
 			cwd: singleCwd,
 			requestedCwd: data.requestedCwd,
+			launchBindingTask: authoredTask,
+			expectedLaunchContractDigest: params.expectedLaunchContractDigest,
 			label: params.workflowParentRunId !== undefined ? params.label : undefined,
 			signal,
 			abortedAsStopped: params.workflowParentRunId !== undefined,
@@ -7040,6 +7060,81 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			requestParentModel = normalizeParentModel(ctx.model);
 		}
 		if (action) {
+			if (action === "preflight") {
+				const launchParams: SubagentParamsLike = { ...paramsWithResolvedCwd, action: undefined };
+				if (launchParams.expectedLaunchContractDigest !== undefined) {
+					return { content: [{ type: "text", text: "action='preflight' does not accept expectedLaunchContractDigest; use the returned launchContractDigest on the subsequent real single-child launch." }], isError: true, details: { mode: "management", results: [] } };
+				}
+				if (!launchParams.agent || launchParams.tasks?.length || launchParams.chain?.length || launchParams.workflow !== undefined || launchParams.workflowScript !== undefined) {
+					return { content: [{ type: "text", text: "action='preflight' requires exactly one direct child launch with agent and optional task." }], isError: true, details: { mode: "management", results: [] } };
+				}
+				if (launchParams.worktree === true) {
+					return { content: [{ type: "text", text: "action='preflight' cannot bind a managed worktree before that workspace exists. Pre-create/use an explicit workspace and set cwd instead." }], isError: true, details: { mode: "management", results: [] } };
+				}
+				const scope = resolveExecutionAgentScope(launchParams.agentScope);
+				const effectiveCwd = launchParams.cwd ?? requestCwd;
+				const discovered = deps.discoverAgents(effectiveCwd, scope, requestParentModel?.provider);
+				const diagnosticContext = diagnosticContextFromDiscovery(discovered, effectiveCwd, scope);
+				const canonical = canonicalizeExecutionParams(launchParams, discovered.agents, discovered.agentDiagnostics, diagnosticContext);
+				if (canonical.error) return buildRequestedModeError(launchParams, canonical.error);
+				let effective = applySingleAgentLaunchDefaults(canonical.params!, discovered.agents);
+				const contextPolicyResult = resolveAgentDefaultContextPolicy(effective, discovered.agents, deps.config.defaultSubagentContext, canPreferFork(ctx.sessionManager));
+				if ("error" in contextPolicyResult) return buildRequestedModeError(effective, contextPolicyResult.error);
+				const contextPolicy = contextPolicyResult;
+				effective = contextPolicy.params;
+				const validationError = validateExecutionInput(effective, discovered.agents, false, false, true, false, diagnosticContext);
+				if (validationError) return validationError;
+				const selectedAgent = discovered.agents.find((agent) => agent.name === effective.agent);
+				const boundOutput = effective.output === undefined || effective.output === true || effective.output === "true"
+					? selectedAgent?.output
+					: effective.output;
+				if (typeof boundOutput === "string" && boundOutput !== "false" && !path.isAbsolute(boundOutput)) {
+					return { content: [{ type: "text", text: "action='preflight' requires an absolute output path or output:false when output is explicitly bound; relative artifact paths include a generated run id and cannot be digest-bound before dispatch." }], isError: true, details: { mode: "management", results: [] } };
+				}
+				const sessionName = resolveIntercomSessionTarget(deps.childRuntime?.intercomSessionName ?? deps.pi.getSessionName(), ctx.sessionManager.getSessionId());
+				const result = await resolveSubagentLaunchContract({
+					agent: effective.agent!,
+					task: effective.task ?? "",
+					cwd: effectiveCwd,
+					agentScope: scope,
+					projectTrusted: sessionProjectTrust(ctx),
+					context: contextPolicy.contextForAgent(effective.agent!),
+					...(effective.model !== undefined ? { model: effective.model } : {}),
+					...(effective.fast !== undefined ? { fast: effective.fast } : {}),
+					...(effective.thinking !== undefined ? { thinking: effective.thinking } : {}),
+					...(effective.skill !== undefined ? { skill: effective.skill } : {}),
+					...(effective.output !== undefined ? { output: effective.output } : {}),
+					...(effective.outputMode !== undefined ? { outputMode: effective.outputMode } : {}),
+					...(effective.outputSchema !== undefined ? { outputSchema: effective.outputSchema } : {}),
+					...(effective.extensionBindings !== undefined ? { extensionBindings: effective.extensionBindings } : {}),
+					...(effective.artifacts !== undefined ? { artifacts: effective.artifacts } : {}),
+					parentSessionFile: ctx.sessionManager.getSessionFile() ?? undefined,
+					parentSessionId: requestPiSessionId,
+					parentLeafId: typeof (ctx.sessionManager as { getLeafId?: () => string | undefined }).getLeafId === "function"
+						? (ctx.sessionManager as { getLeafId: () => string | undefined }).getLeafId()
+						: undefined,
+					parentModel: requestParentModel,
+					scopedModelIds: scopedModelIdsFromContext(ctx),
+					availableModels: ctx.modelRegistry.getAvailable().map(toModelInfo),
+					knownProviders: knownModelProviders(ctx.modelRegistry),
+					preferredProvider: requestParentModel?.provider,
+					runtimeSnapshotHost: deps.pi,
+					capabilityCeiling: intersectSubagentCapabilityCeilings(effective.capabilityCeiling, resolveCurrentSubagentCapabilityCeiling(requestSessionId)),
+					...(effective.intercomBridge !== undefined ? { intercomBridge: effective.intercomBridge } : {}),
+					orchestratorTarget: sessionName,
+					...(effective.requiredSkills?.length ? { requiredSkills: effective.requiredSkills } : {}),
+					...(effective.requiredTools?.length ? { requiredTools: effective.requiredTools } : {}),
+					...(effective.expectedWorkspace ? { expectedWorkspace: effective.expectedWorkspace } : {}),
+				});
+				return {
+					content: [{ type: "text", text: JSON.stringify(result) }],
+					...(result.ok ? {} : { isError: true }),
+					details: { mode: "management", results: [] },
+				};
+			}
+			if (paramsWithResolvedCwd.requiredSkills !== undefined || paramsWithResolvedCwd.requiredTools !== undefined || paramsWithResolvedCwd.expectedWorkspace !== undefined || paramsWithResolvedCwd.expectedLaunchContractDigest !== undefined) {
+				return { content: [{ type: "text", text: "requiredSkills, requiredTools, and expectedWorkspace are action:preflight-only; expectedLaunchContractDigest is valid only on a real single-child launch." }], isError: true, details: { mode: "management", results: [] } };
+			}
 			if (action === "worktree.cleanup") {
 				if (deps.allowMutatingManagementActions === false) {
 					return { content: [{ type: "text", text: "Action 'worktree.cleanup' is not available from child-safe subagent fanout mode." }], isError: true, details: { mode: "management", results: [] } };
@@ -7801,6 +7896,12 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		const hasChain = (effectiveParams.chain?.length ?? 0) > 0;
 		const hasTasks = (effectiveParams.tasks?.length ?? 0) > 0;
 		const hasSingle = !hasChain && !hasTasks && Boolean(effectiveParams.agent);
+		if (effectiveParams.requiredSkills !== undefined || effectiveParams.requiredTools !== undefined || effectiveParams.expectedWorkspace !== undefined) {
+			return buildRequestedModeError(effectiveParams, "requiredSkills, requiredTools, and expectedWorkspace are validation-only inputs for action:'preflight'.");
+		}
+		if (effectiveParams.expectedLaunchContractDigest !== undefined && (!hasSingle || effectiveParams.resume !== undefined)) {
+			return buildRequestedModeError(effectiveParams, "expectedLaunchContractDigest is valid only on a fresh real single-child launch.");
+		}
 		const allowClarifyTaskPrompt = hasChain
 			&& effectiveParams.clarify === true
 			&& ctx.hasUI

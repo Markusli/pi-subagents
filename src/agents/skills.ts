@@ -17,7 +17,7 @@ export type SkillSource =
 	| "builtin"
 	| "unknown";
 
-interface ResolvedSkill {
+export interface ResolvedSkill {
 	name: string;
 	path: string;
 	content: string;
@@ -336,6 +336,62 @@ function collectSettingsPackageSkillPaths(cwd: string, agentDir: string): SkillS
 	return results;
 }
 
+function collectCodexMarketplaceSkillPaths(agentDir: string): SkillSearchPath[] {
+	const marketplaceRoot = path.join(agentDir, "codex-marketplace");
+	const state = readJsonFileBestEffort(path.join(marketplaceRoot, "state.json"));
+	if (!state || typeof state !== "object" || Array.isArray(state)) return [];
+	const { registrations, installations } = state as { registrations?: unknown; installations?: unknown };
+	if (!Array.isArray(registrations) || !Array.isArray(installations)) return [];
+
+	const isSingleSegment = (value: unknown): value is string => typeof value === "string"
+		&& value.length > 0
+		&& !value.includes("/")
+		&& !value.includes("\\")
+		&& value !== "."
+		&& value !== "..";
+
+	// A Registration names the snapshot the marketplace currently projects; an
+	// Installation's own snapshot/skills are install-time leftovers.
+	const snapshotsByRegistration = new Map<string, string>();
+	for (const registration of registrations) {
+		if (!registration || typeof registration !== "object" || Array.isArray(registration)) continue;
+		const entry = registration as Record<string, unknown>;
+		if (entry.sourceKind !== "git") continue;
+		if (!isSingleSegment(entry.id) || !isSingleSegment(entry.snapshot)) continue;
+		snapshotsByRegistration.set(entry.id, entry.snapshot);
+	}
+
+	const results: SkillSearchPath[] = [];
+	for (const installation of installations) {
+		if (!installation || typeof installation !== "object" || Array.isArray(installation)) continue;
+		const entry = installation as Record<string, unknown>;
+		if (entry.enabled !== true || entry.installationState !== "enabled") continue;
+		const pluginDir = isSingleSegment(entry.manifestName) ? entry.manifestName : isSingleSegment(entry.pluginId) ? entry.pluginId : undefined;
+		const snapshot = isSingleSegment(entry.registrationId) ? snapshotsByRegistration.get(entry.registrationId) : undefined;
+		if (!pluginDir || !snapshot) continue;
+
+		const snapshotRoot = path.join(marketplaceRoot, "cache", "entries", snapshot);
+		const pluginSkillsRoot = path.join(snapshotRoot, "plugins", pluginDir, "skills");
+		if (!isWithinPath(pluginSkillsRoot, snapshotRoot) || !fs.existsSync(pluginSkillsRoot)) continue;
+
+		const excluded = new Set(Array.isArray(entry.skillExclusions) ? entry.skillExclusions.filter((name) => typeof name === "string") : []);
+		let skillDirs: fs.Dirent[];
+		try {
+			skillDirs = fs.readdirSync(pluginSkillsRoot, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const skillDir of skillDirs) {
+			const skillName = skillDir.name;
+			if (!skillDir.isDirectory() || !isSingleSegment(skillName) || excluded.has(skillName)) continue;
+			const skillPath = path.join(pluginSkillsRoot, skillName);
+			if (!isWithinPath(skillPath, pluginSkillsRoot)) continue;
+			results.push({ path: skillPath, source: "user-settings" });
+		}
+	}
+	return results;
+}
+
 function buildSkillPaths(cwd: string, agentDir: string): SkillSearchPath[] {
 	const projectConfigDir = getProjectConfigDir(cwd);
 	const skillPaths: SkillSearchPath[] = [
@@ -347,6 +403,8 @@ function buildSkillPaths(cwd: string, agentDir: string): SkillSearchPath[] {
 		...collectSettingsPackageSkillPaths(cwd, agentDir),
 		...extractSkillPathsFromPackageRoot(cwd, "project-package"),
 		...collectSettingsSkillPaths(cwd, agentDir),
+		// Host-owned Pi skills keep name precedence over marketplace projections.
+		...collectCodexMarketplaceSkillPaths(agentDir),
 	];
 
 	const deduped = new Map<string, SkillSearchPath>();

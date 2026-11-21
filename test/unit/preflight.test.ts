@@ -1125,4 +1125,111 @@ Project prompt.
 		assert.equal(result.code, "denied_required_tool");
 		assert.match(result.message, /Unresolved MCP direct-tool selectors: rt__wiki\/read_wiki_structure\./);
 	});
+
+	it("enforces validation-only required skills, tools, and workspace without changing launch identity", async () => {
+		const cwd = path.join(tempDir, "required-contract");
+		writeSkill(cwd, "project-skill");
+		writeAgent(path.join(cwd, ".pi", "agents", "worker.md"), `---
+name: worker
+description: Required contract worker
+tools:
+  - read
+skills:
+  - project-skill
+---
+Project prompt.
+`);
+
+		const base = await resolveSubagentLaunchContract({ agent: "worker", cwd, task: "Inspect" });
+		assert.equal(base.ok, true);
+		if (!base.ok) return;
+		const asserted = await resolveSubagentLaunchContract({
+			agent: "worker",
+			cwd,
+			task: "Inspect",
+			requiredSkills: ["project-skill"],
+			requiredTools: ["read"],
+			expectedWorkspace: cwd,
+		});
+		assert.equal(asserted.ok, true);
+		if (!asserted.ok) return;
+		assert.equal(asserted.contract.launchContractDigest, base.contract.launchContractDigest);
+
+		const missingSkill = await resolveSubagentLaunchContract({ agent: "worker", cwd, requiredSkills: ["other-skill"] });
+		assert.equal(missingSkill.ok, false);
+		assert.equal(missingSkill.code, "missing_skill");
+
+		const missingTool = await resolveSubagentLaunchContract({ agent: "worker", cwd, requiredTools: ["write"] });
+		assert.equal(missingTool.ok, false);
+		assert.equal(missingTool.code, "denied_required_tool");
+
+		const wrongWorkspace = await resolveSubagentLaunchContract({ agent: "worker", cwd, expectedWorkspace: path.join(tempDir, "elsewhere") });
+		assert.equal(wrongWorkspace.ok, false);
+		assert.equal(wrongWorkspace.code, "invalid_cwd");
+	});
+
+	it("rejects bound skills on external runners before launch", async () => {
+		const cwd = path.join(tempDir, "external-skill");
+		writeSkill(cwd, "project-skill");
+		writeAgent(path.join(cwd, ".pi", "agents", "external.md"), `---
+name: external
+description: External skill worker
+runner:
+  type: external-cli
+  command: ${JSON.stringify(process.execPath)}
+---
+External prompt.
+`);
+		const result = await resolveSubagentLaunchContract({ agent: "external", cwd, skill: "project-skill", outputSchema: false });
+		assert.equal(result.ok, false);
+		assert.equal(result.code, "unsupported_mode");
+		assert.match(result.message, /cannot bind Pi skills/);
+	});
+
+	it("fails closed when a cached skill path becomes stale or unreadable", async () => {
+		const cwd = path.join(tempDir, "stale-skill");
+		writeSkill(cwd, "project-skill");
+		writeAgent(path.join(cwd, ".pi", "agents", "worker.md"), `---
+name: worker
+description: Stale skill worker
+skills:
+  - project-skill
+---
+Project prompt.
+`);
+		const before = await resolveSubagentLaunchContract({ agent: "worker", cwd });
+		assert.equal(before.ok, true);
+		const skillPath = path.join(cwd, ".pi", "skills", "project-skill", "SKILL.md");
+		fs.rmSync(skillPath);
+		const stale = await resolveSubagentLaunchContract({ agent: "worker", cwd });
+		assert.equal(stale.ok, false);
+		assert.equal(stale.code, "missing_skill");
+
+		writeSkill(cwd, "project-skill");
+		clearSkillCache();
+		fs.chmodSync(skillPath, 0o000);
+		const unreadable = await resolveSubagentLaunchContract({ agent: "worker", cwd });
+		assert.equal(unreadable.ok, false);
+		assert.equal(unreadable.code, "missing_skill");
+		fs.chmodSync(skillPath, 0o600);
+	});
+
+	it("requires native read access when a bound skill can reference supporting files", async () => {
+		const cwd = path.join(tempDir, "skill-read-policy");
+		writeSkill(cwd, "project-skill");
+		writeAgent(path.join(cwd, ".pi", "agents", "worker.md"), `---
+name: worker
+description: Skill read policy worker
+excludeTools:
+  - read
+skills:
+  - project-skill
+---
+Project prompt.
+`);
+		const result = await resolveSubagentLaunchContract({ agent: "worker", cwd });
+		assert.equal(result.ok, false);
+		assert.equal(result.code, "denied_required_tool");
+		assert.match(result.message, /Bound skills require the native 'read' tool/);
+	});
 });

@@ -86,7 +86,8 @@ import { checkRecordedPidLiveness } from "./stale-run-reconciler.ts";
 import { checkRequiredRunnerLauncher, lookupRunnerLauncher, resolveAgentRunnerLauncher, runnerLauncherPlacementError } from "../shared/runner-launcher.ts";
 import { SUBAGENT_PROCESS_TERMINAL_EVENT, type RequiredRunnerLauncher, type RunnerLauncher } from "../../shared/types.ts";
 import { assertAgentAllowedByCapabilityCeiling, intersectSubagentCapabilityCeilings, resolveCurrentSubagentCapabilityCeiling, type ResolvedSubagentCapabilityCeiling } from "../shared/capability-ceiling.ts";
-import { resolveLaunchBinding } from "../../shared/launch-contract.ts";
+import { expectedLaunchContractDigestError, resolveLaunchBinding } from "../../shared/launch-contract.ts";
+import { validateResolvedSkillAdmission } from "../shared/launch-admission.ts";
 import { resolvePermissionRules, type PermissionConfig } from "../shared/permissions.ts";
 import { normalizeExtensionBindings, omitExtensionBindingsEnv, type ExtensionBindings } from "../shared/extension-bindings.ts";
 import { omitGitRoutingEnv } from "../shared/git-environment.ts";
@@ -276,6 +277,10 @@ interface AsyncChainParams {
 interface AsyncSingleParams {
 	/** Originating executor invocation, distinct from the async run id. */
 	toolCallId?: string;
+	/** Caller-authored task used for launch identity before runtime fork/read/output prompt decoration. */
+	launchBindingTask?: string;
+	/** Preflight binding that the detached runner must re-check after live recomputation. */
+	expectedLaunchContractDigest?: string;
 	agent: string;
 	task?: string;
 	/** Raw caller-facing goal used only by the started event. */
@@ -1991,6 +1996,8 @@ export function executeAsyncSingle(
 		agentConfig.filePath ? path.dirname(agentConfig.filePath) : runnerCwd,
 	);
 	if (missingSkills.includes("pi-subagents")) return formatAsyncStartError("single", UNAVAILABLE_SUBAGENT_SKILL_ERROR);
+	const skillAdmission = validateResolvedSkillAdmission({ agent: agentConfig, resolvedSkills });
+	if (skillAdmission) return formatAsyncStartError("single", skillAdmission.message);
 
 	const inheritedNestedRoute = inheritedNestedRouteOf(ctx.childRuntime);
 	const nestedAddress = inheritedNestedRoute ? inheritedNestedParentAddressOf(ctx.childRuntime) : undefined;
@@ -2151,9 +2158,10 @@ export function executeAsyncSingle(
 	const parentExtensionProvider = externalRunner || machine ? undefined : parentExtensionProviderForChild(ctx, toolPlan.disableAmbientExtensions, selectedModel, availableModels, agentConfig.modelProvider ?? ctx.currentModelProvider);
 	const fast = params.fast ?? agentConfig.fast;
 	const launchThinking = resolveEffectiveThinking(selectedModel, effectiveThinking);
+	const bindingTask = params.launchBindingTask ?? task;
 	const { definitionDigest, launchContractDigest } = resolveLaunchBinding({
 		agent: agentConfig,
-		task,
+		task: bindingTask,
 		model: selectedModel,
 		...(fast !== undefined ? { fast } : {}),
 		...(launchThinking ? { thinking: launchThinking } : {}),
@@ -2165,6 +2173,8 @@ export function executeAsyncSingle(
 		...(params.structuredOutputSchema ? { structuredOutputSchema: params.structuredOutputSchema } : {}),
 		...(extensionBindings ? { extensionBindings } : {}),
 	});
+	const launchContractError = expectedLaunchContractDigestError(params.expectedLaunchContractDigest, launchContractDigest);
+	if (launchContractError) return formatAsyncStartError("single", launchContractError);
 	const resolvedAcceptance = resolveEffectiveAcceptance({
 		explicit: params.acceptance,
 		agentName: agent,
@@ -2299,6 +2309,7 @@ export function executeAsyncSingle(
 						inheritGlobalContext: agentConfig.inheritGlobalContext,
 						inheritSkills: agentConfig.inheritSkills,
 						skills: resolvedSkills.map((r) => r.name),
+						...(resolvedSkills.length ? { boundSkills: resolvedSkills.map((r) => ({ name: r.name, path: r.path })) } : {}),
 						outputPath,
 						...(params.outputClaimPath ? { outputClaimPath: params.outputClaimPath } : {}),
 						outputMode,
@@ -2308,8 +2319,9 @@ export function executeAsyncSingle(
 						waitToolDefaultTimeoutMs: params.waitToolDefaultTimeoutMs,
 						...(params.agentContract ? { agentContract: params.agentContract } : {}),
 						definitionDigest,
-						launchBindingTask: task,
+						launchBindingTask: bindingTask,
 						launchContractDigest,
+						...(params.expectedLaunchContractDigest ? { expectedLaunchContractDigest: params.expectedLaunchContractDigest } : {}),
 						...(extensionBindings ? { extensionBindings } : {}),
 						launchResolvedExtensions,
 						effectiveAcceptance: resolvedAcceptance,

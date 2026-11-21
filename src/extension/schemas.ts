@@ -158,6 +158,11 @@ const SubagentParamProperties = {
 	action: Type.Optional(Type.String({ minLength: 1,
 		description: "Management/control only; omit for execution. validate accepts workflow: true or a script path. Discover actions with {action:\"guide\",options:{topic:\"tool-reference\"}}."
 	})),
+	// Host-side preflight assertions and the preflight binding. Model callers pass them in `options`.
+	requiredSkills: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "action:preflight: assert these skills are bound; excluded from launch identity." })),
+	requiredTools: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "action:preflight: assert these tools are available; excluded from launch identity." })),
+	expectedWorkspace: Type.Optional(Type.String({ minLength: 1, description: "action:preflight: assert the exact resolved workspace; excluded from launch identity." })),
+	expectedLaunchContractDigest: Type.Optional(Type.String({ pattern: "^[0-9a-f]{64}$", description: "Fresh direct-child launch: digest returned by action:preflight; rechecked before child creation." })),
 	capabilities: Type.Optional(Type.Boolean({ description: "list: compact capability rows/details without system prompts." })),
 	search: Type.Optional(Type.String({ minLength: 1, description: "list: case-insensitive match on agent name, alias, or description." })),
 	name: Type.Optional(Type.String({ description: "schedule.create name." })),

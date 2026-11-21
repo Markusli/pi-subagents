@@ -113,6 +113,7 @@ The `subagent` tool schema lists `agent`, `task`, `workflow`, `args`, `async`, `
 | `options.usageBudget` | object | none | Optional root-only reported-usage budget `{ tokens?: { soft?, hard }, costUsd?: { soft?, hard } }`. Include at least one metric; each `hard` must be positive and each optional `soft` positive and no greater than its `hard`. Soft limits are status-only. Hard limits prevent later child launches after reported usage is reconciled; already-running children are not stopped and no reservations are made. |
 | `options.extensionBindings` | object | none | Child-only plain JSON keyed by namespaces like `package.name/1` (positive version): at most 16 namespaces, nesting depth 16, 256 total object properties, and 16 KiB of canonical UTF-8 JSON. Native Pi launches only; external runners and retained resumes reject it. A child's extensions read it as canonical JSON from `PI_SUBAGENT_EXTENSION_BINDINGS` in their factory or `session_start`; a foreground child sees it only until its session has started, after which the parent's environment is restored. |
 | `options.preflight` | object | none | Advisory lane hints for raw scripts (`workflow: true` or a script path) only; not accepted with named workflows or direct children. See [bounded workflows](workflows.md#opt-in-bounded-workflows). |
+| `options.script` | string | none | Generated workflow script source passed as a tool argument, for hosts that deliver reply text after a tool call as a summary without code blocks. Excludes `workflow`; accepts `args` and `action: "validate"`. |
 | `cwd` | string | runtime cwd | Override working directory. With `machine`, the directory on that machine. |
 | `options.machine` | string | - | Herdr saved machine (label or profile id), a Rex host from settings, or `"local"` (a new tab in the Herdr or Rex session this Pi runs in); see [agents.md](agents.md#running-a-pi-child-in-a-new-tab-on-this-machine-rex-or-herdr). |
 | `options.maxOutput` | object | none | Final output truncation limits `{ bytes?, lines? }`. For child runs it is only applied when set; there is no default cap on the inline path, so use `outputMode: "file-only"` for large outputs. For workflow script results, the Return, Emitted, and Console sections are always capped, at 200 KB / 5000 lines unless `maxOutput` sets other limits. |
@@ -200,6 +201,14 @@ For a simple implementation challenge outside a workflow script, send the challe
 `resume` and `agent` are mutually exclusive. The revived child keeps its stored agent, model, and tool contract. `gate` is rejected on retained resume items because resume uses the retained child contract.
 
 ## Management actions
+
+### Launch preflight
+
+`{ action: "preflight", agent, task?, cwd?, ...launchFields }` resolves one direct child without creating a run or child session. It uses the live host model registry, model scope, capability ceiling, Intercom target, skill/tool resolution, and the same launch-contract resolver that execution reports. Add `requiredSkills`, `requiredTools`, or `expectedWorkspace` when the caller must assert those facts; they validate the resolved launch and do not participate in the digest.
+
+On success, pass `contract.launchContractDigest` as `expectedLaunchContractDigest` on the **same** fresh direct launch. The expectation itself is never hashed. Foreground execution compares it after the final live binding and before artifacts, progress UI, or child-session creation; detached execution persists it and compares again before native child creation or external dispatch. A launch that binds skills to an external runner fails closed, because those runners do not share the native child filesystem and read-tool contract.
+
+Preflight refuses launch shapes it cannot bind exactly before dispatch, including managed `worktree: true` allocation and relative output paths whose destination depends on the generated run id. Pre-create/select the workspace or use `output: false` or an absolute output binding, then preflight again.
 
 ### Guide
 

@@ -92,7 +92,8 @@ import { PROMPT_REDACTED } from "../../shared/utils.ts";
 import { attachContractProjections, isAgentContract } from "../shared/agent-contract.ts";
 import { initialToolBudgetState, isToolBudgetBlockedMessage, toolBudgetState } from "../shared/tool-budget.ts";
 import { resolveWatchdogConfig } from "../../watchdog/settings.ts";
-import { resolveLaunchBinding } from "../../shared/launch-contract.ts";
+import { expectedLaunchContractDigestError, resolveLaunchBinding } from "../../shared/launch-contract.ts";
+import { validateResolvedSkillAdmission } from "../shared/launch-admission.ts";
 import { consumeWorkflowChildPermit } from "../../shared/workflow-child-permit.ts";
 import { projectChildLifecycle, type ChildLifecycleAction, type ChildLifecycleState } from "../shared/child-lifecycle.ts";
 import {
@@ -350,6 +351,20 @@ const AFTER_COMPACTION_SETTLEMENT = Symbol("afterCompactionSettlement");
 const REMAINING_TIMEOUT_MS = Symbol("remainingTimeoutMs");
 type AbortRecoverySingleResult = SingleResult & { [AFTER_COMPACTION_SETTLEMENT]?: true; [REMAINING_TIMEOUT_MS]?: number };
 
+/**
+ * Run-scoped artifact and progress-UI side effects. They are created lazily so
+ * an unadmitted launch leaves neither behind, and once per run so recovery
+ * attempts keep appending to the same transcript and tab.
+ */
+interface ForegroundRunArtifacts {
+	prepared: boolean;
+	artifactPaths?: ArtifactPaths;
+	jsonlPath?: string;
+	transcriptWriter?: ChildTranscriptWriter;
+	orcaProgressTab?: OrcaProgressTab;
+	prepare(): void;
+}
+
 
 async function runSingleAttempt(
 	runtimeCwd: string,
@@ -363,13 +378,10 @@ async function runSingleAttempt(
 		acceptancePrompt: string;
 		resolvedSkillNames?: string[];
 		skillsWarning?: string;
-		jsonlPath?: string;
-		artifactPaths?: ArtifactPaths;
-		transcriptWriter?: ChildTranscriptWriter;
+		artifacts: ForegroundRunArtifacts;
 		attemptNotes: string[];
 		outputSnapshot?: SingleOutputSnapshot;
 		originalTask?: string;
-		orcaProgressTab?: OrcaProgressTab;
 		launchWarnings: { emitted: boolean };
 		verifyModel: boolean;
 		providerDiagnostics?: SingleResult["providerDiagnostics"];
@@ -464,7 +476,7 @@ async function runSingleAttempt(
 	const fast = options.fast ?? agent.fast;
 	const { launchContractDigest } = resolveLaunchBinding({
 		agent,
-		task: shared.originalTask ?? task,
+		task: options.launchBindingTask ?? shared.originalTask ?? task,
 		model: modelArg,
 		...(fast !== undefined ? { fast } : {}),
 		...(resolvedThinking ? { thinking: resolvedThinking } : {}),
@@ -476,6 +488,27 @@ async function runSingleAttempt(
 		...(options.structuredOutput ? { structuredOutputSchema: options.structuredOutput.schema } : {}),
 		...(options.extensionBindings ? { extensionBindings: options.extensionBindings } : {}),
 	});
+	const launchContractError = expectedLaunchContractDigestError(options.expectedLaunchContractDigest, launchContractDigest);
+	if (launchContractError) {
+		return withRunContext({
+			index: options.index ?? 0,
+			agent: agent.name,
+			task: shared.originalTask ?? task,
+			launchContractDigest,
+			launchResolvedExtensions,
+			exitCode: 1,
+			outputState: "absent",
+			messages: [],
+			usage: emptyUsage(),
+			error: launchContractError,
+			finalOutput: launchContractError,
+			model: modelArg,
+			...(resolvedThinking ? { thinking: resolvedThinking } : {}),
+		}, options.context);
+	}
+	// Artifacts and progress UI are side effects of an admitted launch; create
+	// them only after the recomputed binding matched the preflight digest.
+	shared.artifacts.prepare();
 	const result: AbortRecoverySingleResult = withRunContext({
 		index: options.index ?? 0,
 		agent: agent.name,
@@ -491,8 +524,8 @@ async function runSingleAttempt(
 		usage: emptyUsage(),
 		model: modelArg,
 		...(resolvedThinking ? { thinking: resolvedThinking } : {}),
-		artifactPaths: shared.artifactPaths,
-		transcriptPath: shared.transcriptWriter ? shared.artifactPaths?.transcriptPath : undefined,
+		artifactPaths: shared.artifacts.artifactPaths,
+		transcriptPath: shared.artifacts.transcriptWriter ? shared.artifacts.artifactPaths?.transcriptPath : undefined,
 		skills: shared.resolvedSkillNames,
 		skillsWarning: shared.skillsWarning,
 		...(options.toolBudget ? { toolBudget: initialToolBudgetState(options.toolBudget) } : {}),
@@ -594,7 +627,7 @@ async function runSingleAttempt(
 	const partialOutput = createPartialOutputTracker();
 	let childPromptFailed = false;
 	const exitCode = await new Promise<number>((resolve) => {
-		const jsonlWriter = createJsonlWriter(shared.jsonlPath, { pause() {}, resume() {} });
+		const jsonlWriter = createJsonlWriter(shared.artifacts.jsonlPath, { pause() {}, resume() {} });
 		let session: ChildSession | undefined;
 		let messageBaseline: number | undefined;
 		let unsubscribe: (() => void) | undefined;
@@ -1033,8 +1066,8 @@ async function runSingleAttempt(
 			if (lifecycleFinished) return;
 			partialOutput.observe(evt);
 			jsonlWriter.writeLine(JSON.stringify(projectChildSessionEventForJson(evt)));
-			shared.transcriptWriter?.writeChildEvent(evt);
-			shared.orcaProgressTab?.event(evt);
+			shared.artifacts.transcriptWriter?.writeChildEvent(evt);
+			shared.artifacts.orcaProgressTab?.event(evt);
 			if (evt.type === "compaction_start") {
 				compactionStartedReceived = true;
 				if (agentSettledReceived) afterCompactionSettlement = true;
@@ -1472,7 +1505,7 @@ async function runSingleAttempt(
 
 		void (async () => {
 			try {
-				const input = createReportedChildSessionInput(launch, shared.transcriptWriter);
+				const input = createReportedChildSessionInput(launch, shared.artifacts.transcriptWriter);
 				input.signal = startup.signal;
 				const created = await childSessions.create(input);
 				if (lifecycleFinished) {
@@ -1663,8 +1696,8 @@ async function runSingleAttempt(
 			currentToolArgs: progress.currentToolArgs,
 			currentPath: progress.currentPath,
 			sessionFile: options.sessionFile,
-			transcriptPath: shared.transcriptWriter ? shared.artifactPaths?.transcriptPath : undefined,
-			artifactPaths: shared.artifactPaths,
+			transcriptPath: shared.artifacts.transcriptWriter ? shared.artifacts.artifactPaths?.transcriptPath : undefined,
+			artifactPaths: shared.artifacts.artifactPaths,
 		});
 		fullOutput = fullOutput.trim()
 			? `${timeoutCause}\n\n${result.timeoutRecovery.message}\n\nPartial output before timeout:\n${fullOutput}`
@@ -1870,6 +1903,18 @@ async function runSyncCompletionInner(
 			error: "Skills not found: pi-subagents",
 		}, options.context));
 	}
+	const skillAdmission = validateResolvedSkillAdmission({ agent, resolvedSkills });
+	if (skillAdmission) {
+		return redactResultPrompt(withRunContext({
+			index: options.index ?? 0,
+			agent: agentName,
+			task,
+			exitCode: 1,
+			messages: [],
+			usage: emptyUsage(),
+			error: skillAdmission.message,
+		}, options.context));
+	}
 	const systemPrompt = buildEffectiveSystemPrompt({ agent, resolvedSkills, cwd: skillCwd });
 
 	const { model: selectedModel, requestedModel } = resolveModelSelection(
@@ -1903,42 +1948,51 @@ async function runSyncCompletionInner(
 	let totalToolCount = 0;
 	let totalDurationMs = 0;
 
-	let artifactPathsResult: ArtifactPaths | undefined;
-	let jsonlPath: string | undefined;
-	let transcriptWriter: ChildTranscriptWriter | undefined;
-	if (options.artifactsDir && options.artifactConfig?.enabled !== false) {
-		artifactPathsResult = getArtifactPaths(options.artifactsDir, options.runId, agentName, options.index);
-		ensureArtifactsDir(options.artifactsDir);
-		if (options.artifactConfig?.includeInput !== false) {
-			writeArtifact(artifactPathsResult.inputPath, `# Task for ${agentName}\n\n${PROMPT_REDACTED}; live Prompt Audit only.\n`);
-		}
-		if (options.artifactConfig?.includeJsonl !== false) {
-			jsonlPath = artifactPathsResult.jsonlPath;
-		}
-		if (options.artifactConfig?.includeTranscript !== false) {
-			transcriptWriter = createChildTranscriptWriter({
-				transcriptPath: artifactPathsResult.transcriptPath,
-				source: "foreground",
+	const runArtifacts: ForegroundRunArtifacts = {
+		prepared: false,
+		// Deferred so a rejected launch binding creates no artifact or progress UI.
+		prepare() {
+			if (runArtifacts.prepared) return;
+			runArtifacts.prepared = true;
+			if (options.artifactsDir && options.artifactConfig?.enabled !== false) {
+				const artifactPaths = getArtifactPaths(options.artifactsDir, options.runId, agentName, options.index);
+				runArtifacts.artifactPaths = artifactPaths;
+				ensureArtifactsDir(options.artifactsDir);
+				if (options.artifactConfig?.includeInput !== false) {
+					writeArtifact(artifactPaths.inputPath, `# Task for ${agentName}\n\n${PROMPT_REDACTED}; live Prompt Audit only.\n`);
+				}
+				if (options.artifactConfig?.includeJsonl !== false) {
+					runArtifacts.jsonlPath = artifactPaths.jsonlPath;
+				}
+				if (options.artifactConfig?.includeTranscript !== false) {
+					const transcriptWriter = createChildTranscriptWriter({
+						transcriptPath: artifactPaths.transcriptPath,
+						source: "foreground",
+						runId: options.runId,
+						agent: agentName,
+						childIndex: options.index,
+						cwd: options.cwd ?? runtimeCwd,
+					});
+					transcriptWriter.writeInitialUserMessage(`${PROMPT_REDACTED}; live Prompt Audit only.`);
+					runArtifacts.transcriptWriter = transcriptWriter;
+				}
+			}
+			const orcaProgressTab = createOrcaProgressTab({
+				cwd: options.cwd ?? runtimeCwd,
 				runId: options.runId,
 				agent: agentName,
-				childIndex: options.index,
-				cwd: options.cwd ?? runtimeCwd,
+				index: options.index ?? 0,
 			});
-			transcriptWriter.writeInitialUserMessage(`${PROMPT_REDACTED}; live Prompt Audit only.`);
-		}
-	}
-
-	const orcaProgressTab = createOrcaProgressTab({
-		cwd: options.cwd ?? runtimeCwd,
-		runId: options.runId,
-		agent: agentName,
-		index: options.index ?? 0,
-	});
-	if (orcaProgressTab) options.onOrcaProgressTabCreated?.(orcaProgressTab);
+			if (orcaProgressTab) {
+				runArtifacts.orcaProgressTab = orcaProgressTab;
+				options.onOrcaProgressTabCreated?.(orcaProgressTab);
+			}
+		},
+	};
 
 	const persistResultMetadata = (target: SingleResult): void => {
 		persistSingleResultMetadata({
-			metadataPath: artifactPathsResult?.metadataPath,
+			metadataPath: runArtifacts.artifactPaths?.metadataPath,
 			enabled: options.artifactConfig?.enabled !== false && options.artifactConfig?.includeMetadata !== false,
 			runId: options.runId,
 			parentSessionId: options.parentSessionId,
@@ -1995,13 +2049,10 @@ async function runSyncCompletionInner(
 			acceptancePrompt,
 			resolvedSkillNames: resolvedSkills.length > 0 ? resolvedSkills.map((skill) => skill.name) : undefined,
 			skillsWarning: missingSkills.length > 0 ? `Skills not found: ${missingSkills.join(", ")}` : undefined,
-			jsonlPath,
-			artifactPaths: artifactPathsResult,
-			transcriptWriter,
+			artifacts: runArtifacts,
 			attemptNotes,
 			outputSnapshot,
 			originalTask: task,
-			orcaProgressTab,
 			launchWarnings,
 			verifyModel,
 			providerDiagnostics: lastResult?.providerDiagnostics,
@@ -2062,23 +2113,24 @@ async function runSyncCompletionInner(
 		tokens: aggregateUsage.input + aggregateUsage.output,
 		durationMs: totalDurationMs,
 	};
-	if (transcriptWriter) result.transcriptPath = artifactPathsResult?.transcriptPath;
-	if (transcriptWriter?.getError()) result.transcriptError = transcriptWriter.getError();
+	if (runArtifacts.transcriptWriter) result.transcriptPath = runArtifacts.artifactPaths?.transcriptPath;
+	if (runArtifacts.transcriptWriter?.getError()) result.transcriptError = runArtifacts.transcriptWriter.getError();
 
 	try {
-		if (artifactPathsResult && options.artifactConfig?.enabled !== false) {
-			result.artifactPaths = artifactPathsResult;
+		if (runArtifacts.artifactPaths && options.artifactConfig?.enabled !== false) {
+			const artifactPaths = runArtifacts.artifactPaths;
+			result.artifactPaths = artifactPaths;
 			if (options.artifactConfig?.includeOutput !== false) {
-				writeArtifact(artifactPathsResult.outputPath, formatOutputArtifactContent({
+				writeArtifact(artifactPaths.outputPath, formatOutputArtifactContent({
 					output: artifactOutputByResult.get(result) ?? result.finalOutput ?? "",
 					error: result.error,
 					transcriptPath: result.transcriptPath,
-					metadataPath: options.artifactConfig?.includeMetadata === false ? undefined : artifactPathsResult.metadataPath,
+					metadataPath: options.artifactConfig?.includeMetadata === false ? undefined : artifactPaths.metadataPath,
 				}));
 			}
 			if (options.maxOutput) {
 				const config = { ...DEFAULT_MAX_OUTPUT, ...options.maxOutput };
-				const truncationResult = truncateOutput(result.finalOutput ?? "", config, artifactPathsResult.outputPath);
+				const truncationResult = truncateOutput(result.finalOutput ?? "", config, artifactPaths.outputPath);
 				if (truncationResult.truncated) result.truncation = truncationResult;
 			}
 		} else if (options.maxOutput) {
@@ -2154,13 +2206,14 @@ async function runSyncCompletionInner(
 			}).displayOutput;
 		}
 		result.error = result.error ? `${result.error}\n${acceptanceFailure}` : acceptanceFailure;
-		if (artifactPathsResult && options.artifactConfig?.enabled !== false && options.artifactConfig?.includeOutput !== false) {
+		const failedArtifactPaths = runArtifacts.artifactPaths;
+		if (failedArtifactPaths && options.artifactConfig?.enabled !== false && options.artifactConfig?.includeOutput !== false) {
 			try {
-				writeArtifact(artifactPathsResult.outputPath, formatOutputArtifactContent({
+				writeArtifact(failedArtifactPaths.outputPath, formatOutputArtifactContent({
 					output: artifactOutputByResult.get(result) ?? result.finalOutput ?? "",
 					error: result.error,
 					transcriptPath: result.transcriptPath,
-					metadataPath: options.artifactConfig?.includeMetadata === false ? undefined : artifactPathsResult.metadataPath,
+					metadataPath: options.artifactConfig?.includeMetadata === false ? undefined : failedArtifactPaths.metadataPath,
 				}));
 			} catch (error) {
 				const message = `Artifact output post-processing failed: ${error instanceof Error ? error.message : String(error)}`;

@@ -678,6 +678,121 @@ Fallback global agent.
 		}
 	});
 
+	it("discovers pi-codex-marketplace skills at the snapshot its registration currently names", async () => {
+		const fakeHome = path.join(tempDir, "fake-home");
+		const userAgentDir = path.join(fakeHome, ".pi", "agent");
+		const marketplaceRoot = path.join(userAgentDir, "codex-marketplace");
+		const staleSnapshot = "a".repeat(64);
+		const currentSnapshot = "b".repeat(64);
+		const previousHome = process.env.HOME;
+		const previousUserProfile = process.env.USERPROFILE;
+		const plugin = "engineering-workflows";
+
+		try {
+			process.env.HOME = fakeHome;
+			process.env.USERPROFILE = fakeHome;
+			// The replaced snapshot stays cached, so only registration authority can tell them apart.
+			writeSkillFile(path.join(marketplaceRoot, "cache", "entries", staleSnapshot, "plugins", plugin, "skills", "replaced-skill"), "Replaced body.");
+			writeSkillFile(path.join(marketplaceRoot, "cache", "entries", currentSnapshot, "plugins", plugin, "skills", "query-ducklake"), "Query DuckLake safely.", "Query DuckLake");
+			fs.writeFileSync(
+				path.join(marketplaceRoot, "state.json"),
+				JSON.stringify({
+					schemaVersion: 1,
+					registrations: [{ id: "registration-1", sourceKind: "git", snapshot: currentSnapshot }],
+					installations: [{
+						pluginId: plugin,
+						manifestName: plugin,
+						registrationId: "registration-1",
+						enabled: true,
+						installationState: "enabled",
+						// Install-time leftovers: neither may address the skill material.
+						snapshot: staleSnapshot,
+						skills: ["replaced-skill"],
+					}],
+				}, null, 2),
+				"utf-8",
+			);
+
+			const fresh = await importSkillsFresh();
+			fresh.clearSkillCache();
+			const { resolved, missing } = fresh.resolveSkills(["query-ducklake"], tempDir);
+			assert.deepEqual(missing, []);
+			assert.equal(resolved[0]?.source, "user-settings");
+			assert.match(resolved[0]?.content ?? "", /Query DuckLake safely/u);
+			assert.deepEqual(fresh.resolveSkills(["replaced-skill"], tempDir).missing, ["replaced-skill"]);
+		} finally {
+			if (previousHome === undefined) delete process.env.HOME;
+			else process.env.HOME = previousHome;
+			if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+			else process.env.USERPROFILE = previousUserProfile;
+		}
+	});
+
+	it("contributes no pi-codex-marketplace skills it cannot address through registration authority", async () => {
+		const fakeHome = path.join(tempDir, "fake-home");
+		const userAgentDir = path.join(fakeHome, ".pi", "agent");
+		const marketplaceRoot = path.join(userAgentDir, "codex-marketplace");
+		const cachedSnapshot = "c".repeat(64);
+		const absentSnapshot = "d".repeat(64);
+		const previousHome = process.env.HOME;
+		const previousUserProfile = process.env.USERPROFILE;
+		const writeSkills = (snapshot: string, plugin: string, names: string[]) => {
+			for (const name of names) {
+				writeSkillFile(path.join(marketplaceRoot, "cache", "entries", snapshot, "plugins", plugin, "skills", name), `${name} body`);
+			}
+		};
+		const installation = (plugin: string, extra: Record<string, unknown>) => ({
+			pluginId: plugin,
+			manifestName: plugin,
+			enabled: true,
+			installationState: "enabled",
+			snapshot: cachedSnapshot,
+			...extra,
+		});
+
+		try {
+			process.env.HOME = fakeHome;
+			process.env.USERPROFILE = fakeHome;
+			writeSkills(cachedSnapshot, "kept", ["kept-skill", "excluded-skill"]);
+			writeSkills(cachedSnapshot, "disabled", ["disabled-skill"]);
+			writeSkills(cachedSnapshot, "orphan", ["orphan-skill"]);
+			writeSkills(cachedSnapshot, "stale", ["stale-skill"]);
+			writeSkills(cachedSnapshot, "local", ["local-skill"]);
+			fs.mkdirSync(marketplaceRoot, { recursive: true });
+			fs.writeFileSync(
+				path.join(marketplaceRoot, "state.json"),
+				JSON.stringify({
+					schemaVersion: 1,
+					registrations: [
+						{ id: "live-registration", sourceKind: "git", snapshot: cachedSnapshot },
+						{ id: "absent-registration", sourceKind: "git", snapshot: absentSnapshot },
+						{ id: "local-registration", sourceKind: "local", snapshot: cachedSnapshot },
+						{ id: "snapshotless-registration", sourceKind: "git" },
+					],
+					installations: [
+						installation("kept", { registrationId: "live-registration", skillExclusions: ["excluded-skill"] }),
+						installation("disabled", { registrationId: "live-registration", enabled: false, installationState: "disabled" }),
+						installation("orphan", { registrationId: "unknown-registration" }),
+						installation("stale", { registrationId: "absent-registration" }),
+						installation("local", { registrationId: "local-registration" }),
+						installation("unsnapshotted", { registrationId: "snapshotless-registration" }),
+					],
+				}, null, 2),
+				"utf-8",
+			);
+
+			const fresh = await importSkillsFresh();
+			fresh.clearSkillCache();
+			const names = fresh.discoverAvailableSkills(tempDir).map((skill) => skill.name).filter((name) => name.endsWith("-skill"));
+			assert.deepEqual(names, ["kept-skill"]);
+		} finally {
+			if (previousHome === undefined) delete process.env.HOME;
+			else process.env.HOME = previousHome;
+			if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+			else process.env.USERPROFILE = previousUserProfile;
+		}
+	});
+
 	it("resolves agent-local files and directories before global skills without publishing them", () => {
 		makeProjectSkill(tempDir, "shared", "global body");
 		const agentDir = path.join(tempDir, "agents", "nested");

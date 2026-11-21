@@ -299,6 +299,8 @@ Preflight covers ordinary single-agent launch resolution:
 - The resolved Intercom bridge state (`intercomBridge.mode` and `intercomBridge.active`). An active bridge appends the bridge instruction to the child prompt and adds `contact_supervisor` to a declared tool list, exactly as execution does.
 - Artifact/session paths, async lifecycle/status/result/event/process-terminal paths, package/lifecycle versions, capability-ceiling audit data, and stable digests.
 
+The model-facing `subagent({ action: "preflight", ... })` wraps this resolver with the active Pi host state. It may additionally assert `requiredSkills`, `requiredTools`, and `expectedWorkspace`; these validate the resolved launch but are excluded from identity. Pass the returned `contract.launchContractDigest` as `expectedLaunchContractDigest` on the same fresh direct child request. Execution recomputes the final binding and rejects a mismatch before child creation; detached runners repeat the comparison after their live recomputation. The expected digest is never an input to digest computation. External runners fail closed when they are asked to bind Pi skills or to honor an expected digest.
+
 `launchContractDigest` is the canonical digest of the caller task, effective system prompt (including an active bridge instruction), model candidates, effective tools/extensions/MCP (including inherited capability ceilings and the bridge tool), output binding, and structured-output schema that ordinary foreground and async execution report in results/status/events and metadata. Preflight and each execution path that reports the digest assemble it through one shared binding, so equal inputs produce equal digests.
 
 Bridge inputs:

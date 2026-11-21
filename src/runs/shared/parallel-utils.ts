@@ -70,6 +70,8 @@ export interface RunnerSubagentStep {
 	inheritGlobalContext: boolean;
 	inheritSkills: boolean;
 	skills?: string[];
+	/** Resolved bound-skill paths this launch was admitted with; the detached runner re-checks them before starting the child. */
+	boundSkills?: import("./launch-admission.ts").BoundSkillAdmissionSnapshot[];
 	outputPath?: string;
 	outputClaimPath?: string;
 	/** Defer the authoritative output instruction until a dynamic fanout item is materialized. */
@@ -88,6 +90,8 @@ export interface RunnerSubagentStep {
 	definitionDigest?: string;
 	launchBindingTask?: string;
 	launchContractDigest?: string;
+	/** Preflight binding that the detached runner must re-check after live recomputation. */
+	expectedLaunchContractDigest?: string;
 	extensionBindings?: import("./extension-bindings.ts").ExtensionBindings;
 	launchResolvedExtensions?: import("../../shared/types.ts").LaunchResolvedChildExtensions;
 	runtimeAcknowledgedExtensions?: import("../../shared/types.ts").RuntimeAcknowledgedChildExtensions;

@@ -638,6 +638,7 @@ Discovery uses project-first precedence:
 5. `~/.pi/agent/skills/{name}/SKILL.md`
 6. User packages and user settings packages via `package.json -> pi.skills`
 7. `~/.pi/agent/settings.json -> skills`
+8. Enabled `pi-codex-marketplace` plugin skills under `~/.pi/agent/codex-marketplace`, at the snapshot its registration names and minus any skill exclusions
 
 Use agent defaults, override them at runtime, or disable them inside the ```` ```js workflow ```` block:
 

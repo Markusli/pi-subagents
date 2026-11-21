@@ -29,6 +29,7 @@ const OPTION_SAMPLES: Record<string, unknown> = {
 	share: false, sessionDir: "/tmp/sessions", control: { enabled: false }, outputMode: "file-only", skill: "review",
 	fast: false, outputSchema: { type: "object" }, agentContract: { version: 1 }, acceptance: "checked", gate: "npm test", maxOutput: { bytes: 1000 },
 	requireLauncher: { name: "net", definitionDigest: "a".repeat(64) },
+	requiredSkills: ["review"], requiredTools: ["read"], expectedWorkspace: "/tmp/work", expectedLaunchContractDigest: "a".repeat(64),
 };
 
 describe("subagent tool options", () => {

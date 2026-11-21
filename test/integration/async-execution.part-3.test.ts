@@ -12,6 +12,7 @@ import { discoverAgents } from "../../src/agents/agents.ts";
 import { ACTIVE_ASYNC_CAPACITY_DIR, acquireActiveAsyncCapacity, activeAsyncCapacitySessionKey, getActiveAsyncCapacitySnapshot } from "../../src/runs/background/active-async-capacity.ts";
 import { readPendingChainAppendRequests } from "../../src/runs/background/chain-append.ts";
 import { readActiveRunIndex } from "../../src/runs/background/active-run-index.ts";
+import { getAsyncConfigPath } from "../../src/shared/types.ts";
 import { createRunFanoutBudget, getRunFanoutBudgetSnapshot, writeRunFanoutBudgetDescriptor } from "../../src/runs/shared/run-fanout-budget.ts";
 import { writeRetainedRequiredChildExtensions } from "../../src/shared/required-child-extensions.ts";
 import { registerRequiredChildExtensions } from "../../src/api/required-child-extensions.ts";
@@ -2844,4 +2845,66 @@ throw new Error("injected pre-run child factory rejection");
 		});
 	}
 
+
+	it("persists the resolved bound-skill admission snapshot into the async runner config", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		mockPi.onCall({ output: "Done asynchronously" });
+		const taskCwd = createTempDir("pi-subagent-async-bound-skill-");
+		const id = `async-bound-skill-${Date.now().toString(36)}`;
+
+		try {
+			writePackageSkill(taskCwd, "async-bound-skill");
+			executeAsyncSingle(id, {
+				agent: "worker",
+				task: "Do work",
+				agentConfig: makeAgent("worker", { skills: ["async-bound-skill"] }),
+				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+				cwd: taskCwd,
+				artifactConfig: {
+					enabled: false,
+					includeInput: false,
+					includeOutput: false,
+					includeJsonl: false,
+					includeMetadata: false,
+					cleanupDays: 7,
+				},
+				shareEnabled: false,
+				sessionRoot: path.join(tempDir, "sessions"),
+				maxSubagentDepth: 2,
+			});
+
+			const config = JSON.parse(fs.readFileSync(getAsyncConfigPath(id), "utf-8")) as { steps?: Array<{ boundSkills?: Array<{ name: string; path: string }> }> };
+			assert.deepEqual(config.steps?.[0]?.boundSkills, [{ name: "async-bound-skill", path: path.join(taskCwd, "skills", "async-bound-skill", "SKILL.md") }]);
+
+			const payload = await readAsyncPayload(id);
+			assert.equal(payload.success, true);
+		} finally {
+			removeTempDir(taskCwd);
+		}
+	});
+
+	it("rejects a mismatched expected launch contract digest before writing the async config", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
+		const id = `async-digest-mismatch-${Date.now().toString(36)}`;
+		const result = executeAsyncSingle(id, {
+			agent: "worker",
+			task: "Do work",
+			agentConfig: makeAgent("worker"),
+			expectedLaunchContractDigest: "0".repeat(64),
+			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+			cwd: tempDir,
+			artifactConfig: {
+				enabled: false,
+				includeInput: false,
+				includeOutput: false,
+				includeJsonl: false,
+				includeMetadata: false,
+				cleanupDays: 7,
+			},
+			shareEnabled: false,
+			sessionRoot: path.join(tempDir, "sessions"),
+			maxSubagentDepth: 2,
+		}) as AsyncExecutionResult;
+		assert.equal(result.isError, true);
+		assert.match(result.content[0]?.text ?? "", /Launch contract changed after preflight/);
+		assert.equal(fs.existsSync(getAsyncConfigPath(id)), false);
+	});
 });

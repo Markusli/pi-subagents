@@ -2550,6 +2550,10 @@ export interface ForegroundChildSessionControls {
 }
 
 export interface RunSyncOptions {
+	/** Optional preflight binding; compared against the final live binding before child creation. */
+	expectedLaunchContractDigest?: string;
+	/** Caller-authored task used for launch identity before runtime read/output/fork prompt decoration. */
+	launchBindingTask?: string;
 	/** Exact discovery provenance for an unknown-agent error; omission uses defensive fallback discovery. */
 	unknownAgentDiagnosticContext?: import("../agents/agents.ts").UnknownAgentDiagnosticContext;
 	/** Session factory for the in-process child; defaults to the process-wide factory. */

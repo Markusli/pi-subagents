@@ -28,6 +28,7 @@ import { resultFilePath } from "../runs/background/result-files.ts";
 import { nestedResultsPath } from "../runs/shared/nested-events.ts";
 import { normalizeExtensionBindings, type ExtensionBindings } from "../runs/shared/extension-bindings.ts";
 import { assertRequiredChildExtensionsAdmitted, resolveRequiredChildExtensions } from "../shared/required-child-extensions.ts";
+import { validateResolvedSkillAdmission } from "../runs/shared/launch-admission.ts";
 
 // v3: the contract reports the resolved Intercom bridge state and binds its
 // prompt and tools into launchContractDigest, matching execution (#2127).
@@ -108,6 +109,10 @@ export interface SubagentLaunchContractInput {
 	 * template is session-independent.
 	 */
 	orchestratorTarget?: string;
+	/** Validation-only assertions for host preflight; excluded from launch identity. */
+	requiredSkills?: readonly string[];
+	requiredTools?: readonly string[];
+	expectedWorkspace?: string;
 }
 
 /** Bridge activation before tool capability ceilings are applied. */
@@ -386,6 +391,13 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 		return { ok: false, code: "missing_skill", message: "The pi-subagents orchestration skill is not child-injectable.", diagnostics };
 	}
 	if (resolvedSkills.missing.length > 0) diagnostics.push({ code: "missing_skill", severity: "error", message: `Missing skills: ${resolvedSkills.missing.join(", ")}` });
+	if (resolvedSkills.missing.length === 0) {
+		const skillAdmission = validateResolvedSkillAdmission({ agent, resolvedSkills: resolvedSkills.resolved });
+		if (skillAdmission) {
+			diagnostics.push({ code: skillAdmission.code, severity: "error", message: skillAdmission.message });
+			return { ok: false, code: skillAdmission.code, message: skillAdmission.message, diagnostics };
+		}
+	}
 
 	const externalRunner = agent.runner?.type === "external-cli" || agent.runner?.type === "external-job";
 	// Machine placement has no preflight input; execution enforces it. Preview the runner-type admission here.
@@ -500,6 +512,34 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 	}
 	if (resolvedSkills.missing.length > 0) {
 		return { ok: false, code: "missing_skill", message: `Missing skills: ${resolvedSkills.missing.join(", ")}`, diagnostics };
+	}
+	if (input.expectedWorkspace !== undefined && path.resolve(input.expectedWorkspace) !== effectiveCwd) {
+		const expectedWorkspace = path.resolve(input.expectedWorkspace);
+		const message = "Resolved workspace '" + effectiveCwd + "' does not match expectedWorkspace '" + expectedWorkspace + "'.";
+		diagnostics.push({ code: "invalid_cwd", severity: "error", message });
+		return { ok: false, code: "invalid_cwd", message, diagnostics };
+	}
+	if (input.requiredSkills?.length) {
+		const bound = new Set(resolvedSkills.resolved.map((skill) => skill.name));
+		const missingRequired = [...new Set(input.requiredSkills.map((skill) => skill.trim()).filter(Boolean))].filter((skill) => !bound.has(skill));
+		if (missingRequired.length > 0) {
+			const message = "Required skills are not bound to this launch: " + missingRequired.join(", ") + ".";
+			diagnostics.push({ code: "missing_skill", severity: "error", message });
+			return { ok: false, code: "missing_skill", message, diagnostics };
+		}
+	}
+	if (input.requiredTools?.length) {
+		const defaultBuiltin = new Set(["read", "bash", "edit", "write"]);
+		const excluded = new Set(toolPlan.excludeTools);
+		const available = (tool: string): boolean =>
+			toolPlan.effectiveToolAllowlist.includes(tool)
+			|| (!toolPlan.explicitToolAllowlist && defaultBuiltin.has(tool) && !excluded.has(tool));
+		const missingRequired = [...new Set(input.requiredTools.map((tool) => tool.trim()).filter(Boolean))].filter((tool) => !available(tool));
+		if (missingRequired.length > 0) {
+			const message = "Required tools are not available to this launch: " + missingRequired.join(", ") + ".";
+			diagnostics.push({ code: "denied_required_tool", severity: "error", message });
+			return { ok: false, code: "denied_required_tool", message, diagnostics };
+		}
 	}
 	const effectiveThinking = resolveEffectiveThinking(model, effectiveThinkingConfig);
 	const binding = resolveLaunchBinding({

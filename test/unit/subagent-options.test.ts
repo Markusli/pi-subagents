@@ -62,6 +62,14 @@ describe("subagent tool options", () => {
 		assert.throws(() => flattenSubagentToolOptions({ agent: "worker", task: "scan", options: { timeoutMs: "soon" } }), /options\.timeoutMs must be integer/);
 	});
 
+	it("carries workflow script source through tool arguments without reply-text lookup", () => {
+		const script = 'return await runs.run("review", { agent: "reviewer", task: "Check" });';
+		const flat = flattenSubagentToolOptions({ async: true, options: { script, mission: false } });
+		assert.deepEqual(flat, { async: true, workflowScript: script, mission: false });
+		assert.deepEqual(normalizePublicSubagentExecution(flat), { ok: true, params: flat });
+		assert.throws(() => flattenSubagentToolOptions({ workflow: true, options: { script } }), /options\.script replaces workflow/);
+	});
+
 	it("treats the \"null\" and workflow \"false\" placeholders some models send as omitted fields (#3285)", () => {
 		const workflowCall = flattenSubagentToolOptions({ action: "null", agent: "null", task: "null", workflow: "true", id: "null", message: "null", model: "null", output: "null", cwd: "null", options: {}, async: true, worktree: false });
 		assert.deepEqual(workflowCall, { workflow: "true", async: true, worktree: false });

@@ -100,6 +100,9 @@ import {
 } from "./control-notices.ts";
 import { showUpgradeNotice } from "./upgrade-notice.ts";
 import { registerSubagentLaunchTool } from "./subagent-launch-tool.ts";
+import { registerOrchestrationMode } from "./orchestration-mode.ts";
+import { registerClefDecisions } from "./clef-decisions.ts";
+import { readEngineeringPolicy } from "../shared/engineering-policy.ts";
 
 const SLOW_RELOAD_PHASE_MS = 250;
 // Long enough for Pi to finish starting; loading the executor blocks the event loop for tens of ms.
@@ -276,6 +279,9 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	if (process.env[SUBAGENT_CHILD_ENV] === "1") {
 		return;
 	}
+	registerClefDecisions(pi);
+	const orchestrationMode = registerOrchestrationMode(pi);
+	let engineeringPolicy = readEngineeringPolicy();
 	installCompactionInterruptionCapture(AgentSession);
 	const runtimeRegistry = getRuntimeRegistry();
 	setMainThinkingLevelSource(() => readMainThinkingLevel(() => pi.getThinkingLevel()));
@@ -667,7 +673,13 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	const executeSubagentReady = async (id: string, params: SubagentParamsLike, signal: AbortSignal, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext) => {
 		await waitForAdvertisement();
-		return (await getExecutor()).executePublic(id, params, signal, onUpdate, ctx);
+		const policy = orchestrationMode.applyPolicy(params, ctx.cwd);
+		if (policy.error) return {
+			content: [{ type: "text" as const, text: policy.error }],
+			isError: true,
+			details: { mode: (params.action === undefined ? "workflow" : "management") as Details["mode"], results: [] },
+		};
+		return (await getExecutor()).executePublic(id, policy.params, signal, onUpdate, ctx);
 	};
 	// Names this runtime's planned auto-resumes in the process-global registry.
 	const autoResumeOwner = {};
@@ -803,6 +815,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		await waitForAdvertisement();
+		if (engineeringPolicy) event.systemPromptOptions.sections.engineering_policy = `# Global Engineering Policy\n\n${engineeringPolicy}`;
 		const sessionId = state.currentSessionId ?? resolveCurrentSessionId(ctx.sessionManager);
 		// Structured sections let Pi append a transcript delta instead of replacing the
 		// cached system prompt. Set the section on every turn it applies: Pi rebuilds the
@@ -1299,6 +1312,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	// Child processes and Herdr panes never load this module; in-process children have no UI.
 	pi.on("session_start", (_event, ctx) => void showUpgradeNotice(ctx).catch((error) => console.error("Failed to show the pi-subagents upgrade notice:", error)));
+	pi.on("session_start", () => { engineeringPolicy = readEngineeringPolicy(); });
 	pi.on("session_start", (_event, ctx) => beginAdvertisement(ctx));
 
 	registerSubagentToolActivation(pi, {

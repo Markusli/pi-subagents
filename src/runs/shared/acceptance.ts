@@ -853,6 +853,7 @@ function parseGenericJsonAcceptanceReportBody(body: string): AcceptanceReportPar
 }
 
 export const ACCEPTANCE_REPORT_NOT_FOUND = "Structured acceptance report not found.";
+export const RAW_TOOL_CALL_SERIALIZATION_FAILURE = "Provider/tool-call serialization failure: assistant output contained raw DSML tool-call markup instead of executed tool calls.";
 
 export function parseAcceptanceReport(output: string): AcceptanceReportParseResult {
 	const explicitFencePresent = /```acceptance[-_]report\b/i.test(output);
@@ -902,6 +903,11 @@ export function parseAcceptanceReport(output: string): AcceptanceReportParseResu
 			const message = error instanceof Error ? error.message : String(error);
 			return { error: `Failed to parse acceptance-report: ${message}`, malformed: true };
 		}
+	}
+	// A malformed tool invocation is not merely an absent acceptance report.
+	// Classify only an actual DSML invocation block, not a passing mention.
+	if (/<(?:｜|\|)DSML(?:｜|\|)\s+calls\s*>[\s\S]*?<(?:(?:｜|\|)DSML(?:｜|\|))\s+invoke\b/i.test(output)) {
+		return { error: RAW_TOOL_CALL_SERIALIZATION_FAILURE, malformed: true };
 	}
 	return { error: ACCEPTANCE_REPORT_NOT_FOUND };
 }

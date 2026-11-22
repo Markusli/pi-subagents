@@ -9,6 +9,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { discoverAgentsAll } from "../../src/agents/agents.ts";
 import {
 	acceptanceFailureMessage,
+	ACCEPTANCE_REPORT_NOT_FOUND,
 	aggregateAcceptanceReport,
 	captureStagedIndexBaseline,
 	evaluateAcceptance,
@@ -16,6 +17,7 @@ import {
 	normalizeAcceptanceInput,
 	normalizeGateAcceptance,
 	parseAcceptanceReport,
+	RAW_TOOL_CALL_SERIALIZATION_FAILURE,
 	quoteExecutableForShell,
 	resolveAcceptanceReportMode,
 	resolveEffectiveAcceptance,
@@ -311,6 +313,36 @@ describe("acceptance gates", () => {
 			assert.equal(malformed.report, undefined);
 			assert.match(malformed.error ?? "", /Failed to parse acceptance-report/, malformedOutput);
 		}
+	});
+
+	it("distinguishes raw unexecuted DSML calls from absent acceptance metadata", () => {
+		for (const delimiter of ["｜", "|"]) {
+			const result = parseAcceptanceReport([
+				"Attempting one more check.",
+				`<${delimiter}DSML${delimiter} calls>`,
+				`<${delimiter}DSML${delimiter} invoke name="bash">`,
+				`<${delimiter}DSML${delimiter} parameter name="command">pwd</${delimiter}DSML${delimiter} parameter>`,
+				`</${delimiter}DSML${delimiter} invoke>`,
+				`</${delimiter}DSML${delimiter} calls>`,
+			].join("\n"));
+			assert.equal(result.error, RAW_TOOL_CALL_SERIALIZATION_FAILURE);
+			assert.equal(result.malformed, true);
+		}
+		assert.equal(parseAcceptanceReport("Documentation mentions <｜DSML｜ calls> but no invocation").error, ACCEPTANCE_REPORT_NOT_FOUND);
+		assert.ok(parseAcceptanceReport(report()).report);
+	});
+
+	it("propagates a raw tool serialization failure to acceptance evidence even when reports are optional", async () => {
+		const acceptance = resolveEffectiveAcceptance({
+			agentName: "worker", task: "Implement the fix", explicit: "checked", agentContract: { version: 1 },
+		});
+		const ledger = await evaluateAcceptance({
+			acceptance,
+			output: "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"bash\">pwd</｜DSML｜ invoke>",
+			cwd: process.cwd(), reportOptional: true,
+		});
+		assert.equal(ledger.childReportParseError, RAW_TOOL_CALL_SERIALIZATION_FAILURE);
+		assert.ok(ledger.runtimeChecks.some((check) => check.id === "attestation" && check.status === "failed"));
 	});
 
 	it("recovers a valid report from an unterminated explicit fence only", () => {

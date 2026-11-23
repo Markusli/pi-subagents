@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	formatSubagentModelVerificationError,
+	hasExplicitChildExtensions,
 	fuzzyResolveModel,
 	isContextOverflow,
 	normalizeModelSegment,
@@ -59,6 +60,30 @@ describe("single model resolution", () => {
 		);
 		assert.throws(() => resolveModelSelection("missing", models), /Unknown subagent model 'missing'/);
 		assert.equal(resolveEffectiveSubagentModel("missing", "gpt-5-mini", undefined, models, undefined, { source: "inherited" }), "missing");
+	});
+
+	it("allows a child extension to register an otherwise unknown qualified provider, not a known-provider typo", () => {
+		const childModel = "claude-bridge/claude-haiku-5-5";
+		const agent = { subagentOnlyExtensions: ["/agent/bridge.ts"] };
+		const knownProviders = () => ["openai", "anthropic", "huggingface"];
+		assert.equal(hasExplicitChildExtensions(agent), true);
+		assert.equal(hasExplicitChildExtensions({ extensions: [] }), false);
+		assert.throws(() => resolveModelSelection(childModel, models, undefined, { knownProviders }), /Unknown subagent model/);
+		assert.equal(resolveEffectiveSubagentModel(childModel, undefined, undefined, models, undefined, {
+			source: "explicit", knownProviders, deferQualifiedModelToChild: hasExplicitChildExtensions(agent),
+		}), childModel);
+		assert.deepEqual(resolveModelSelection(childModel, models, undefined, {
+			origin: "configured", knownProviders, deferQualifiedModelToChild: true,
+		}), { model: childModel, requestedModel: childModel });
+		for (const bad of ["missing", "openai/missing", "anthropic/unknown-model"]) {
+			assert.throws(() => resolveModelSelection(bad, models, undefined, {
+				knownProviders, deferQualifiedModelToChild: true,
+			}), /Unknown subagent model/);
+		}
+		const scope = resolveModelScopesForAgent({ allow: ["openai/*"], enforce: true }, "worker", undefined);
+		assert.throws(() => resolveModelSelection(childModel, models, undefined, {
+			origin: "explicit", knownProviders, deferQualifiedModelToChild: true, scope,
+		}), /outside the configured subagent model scope/);
 	});
 
 	it("lists up to five exact registry ids for an unknown or ambiguous model", () => {

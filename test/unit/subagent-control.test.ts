@@ -180,11 +180,12 @@ describe("subagent control attention state", () => {
 		assert.equal(deriveActivityState({ config: recovered, startedAt: 0, turnCount: 1, thinking: "high", now: 90_001 }), "needs_attention");
 	});
 
-	it("marks non-exempt open tools for attention at the active threshold", () => {
+	it("keeps long Bash calls informational but escalates other non-exempt open tools", () => {
 		const defaults = resolveControlConfig();
 
 		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "bash", currentToolStartedAt: 0, now: 239_999 }), false);
-		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "bash", currentToolStartedAt: 0, now: 240_000 }), true);
+		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "bash", currentToolStartedAt: 0, now: 999_999 }), false);
+		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "read", currentToolStartedAt: 0, now: 240_000 }), true);
 		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "contact_supervisor", currentToolStartedAt: 0, now: 999_999 }), false);
 		assert.equal(shouldEmitOpenToolAttention({ config: { ...defaults, enabled: false }, currentTool: "bash", currentToolStartedAt: 0, now: 999_999 }), false);
 	});

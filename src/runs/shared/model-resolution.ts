@@ -323,12 +323,30 @@ export function isUnavailableSubagentModel(
 	return resolveSubagentModelCandidate(trimmed, availableModels, preferredProvider, knownProviders) === undefined;
 }
 
+function childOwnedQualifiedModel(
+	model: string,
+	availableModels: AvailableModelInfo[] | undefined,
+	knownProviders: KnownProviders | undefined,
+	deferQualifiedModelToChild: boolean | undefined,
+): boolean {
+	// Only an explicitly extension-backed child may supply an entirely unknown
+	// provider. Preserve its qualified identity even if another provider offers
+	// an owner/name copy, to avoid accidentally switching the billed provider.
+	// Never reinterpret a known-provider typo as a child-only model.
+	const slash = model.indexOf("/");
+	return Boolean(deferQualifiedModelToChild && slash > 0 && slash < model.length - 1
+		&& /^[^\s/:]+\/[^\s]+$/.test(model)
+		&& !isRegisteredProvider(model.slice(0, slash), availableModels ?? [], knownProviders));
+}
+
 function resolveRequiredSubagentModelCandidate(
 	model: string,
 	availableModels: AvailableModelInfo[] | undefined,
 	preferredProvider?: string,
 	knownProviders?: KnownProviders,
+	deferQualifiedModelToChild = false,
 ): string {
+	if (childOwnedQualifiedModel(model, availableModels, knownProviders, deferQualifiedModelToChild)) return model;
 	const resolved = resolveSubagentModelCandidate(model, availableModels, preferredProvider, knownProviders);
 	if (resolved) return resolved;
 	const suggestion = suggestAlternateProviderModel(model, availableModels, knownProviders);
@@ -339,6 +357,8 @@ function resolveRequiredSubagentModelCandidate(
 }
 
 export interface ResolveSubagentModelOverrideOptions {
+	/** Child-only extensions may register a provider absent from the parent registry. */
+	deferQualifiedModelToChild?: boolean;
 	/** When set with `enforce: true`, out-of-scope models are rejected. */
 	scope?: ModelScopeCheckRule | ModelScopeCheckRule[];
 	/** Origin of the requested model: explicit caller-supplied (hard error) vs inherited (warn). Defaults to `"inherited"`. */
@@ -346,6 +366,13 @@ export interface ResolveSubagentModelOverrideOptions {
 	/** Called for warn-severity violations instead of `console.warn`. */
 	onWarn?: (violation: ModelScopeViolation) => void;
 	knownProviders?: KnownProviders;
+}
+
+export function hasExplicitChildExtensions(agent: {
+	extensions?: readonly string[];
+	subagentOnlyExtensions?: readonly string[];
+}): boolean {
+	return Boolean(agent.extensions?.length || agent.subagentOnlyExtensions?.length);
 }
 
 function defaultScopeWarn(violation: ModelScopeViolation): void {
@@ -413,9 +440,11 @@ export function resolveSubagentModelOverride(
 	if (explicit === undefined) {
 		resolved = parentModel ? `${parentModel.provider}/${parentModel.id}` : undefined;
 	} else if (options?.source === "explicit") {
-		resolved = resolveRequiredSubagentModelCandidate(explicit, availableModels, preferredProvider, options.knownProviders);
+		resolved = resolveRequiredSubagentModelCandidate(explicit, availableModels, preferredProvider, options.knownProviders, options.deferQualifiedModelToChild);
 	} else {
-		resolved = resolveSubagentModelCandidate(explicit, availableModels, preferredProvider, options?.knownProviders);
+		resolved = childOwnedQualifiedModel(explicit, availableModels, options?.knownProviders, options?.deferQualifiedModelToChild)
+			? explicit
+			: resolveSubagentModelCandidate(explicit, availableModels, preferredProvider, options?.knownProviders);
 		// An inherited model the registry does not know passes through unchecked.
 		if (!resolved) return explicit;
 	}
@@ -455,6 +484,7 @@ export function resolveEffectiveSubagentModel(
 export type ModelOrigin = ModelSource | "configured";
 
 export interface ResolveModelSelectionOptions {
+	deferQualifiedModelToChild?: boolean;
 	scope?: ModelScopeCheckRule | ModelScopeCheckRule[];
 	onWarn?: (violation: ModelScopeViolation) => void;
 	/** The primary model came from the running parent session, not configuration. */
@@ -499,7 +529,7 @@ export function resolveModelSelection(
 	const scopes = configuredScopes(options?.scope);
 	let resolved = model?.trim();
 	if (model && (origin === "explicit" || (origin !== "inherited" && !options?.primaryModelFromParent))) {
-		resolved = resolveRequiredSubagentModelCandidate(model.trim(), availableModels, preferredProvider, options?.knownProviders);
+		resolved = resolveRequiredSubagentModelCandidate(model.trim(), availableModels, preferredProvider, options?.knownProviders, options?.deferQualifiedModelToChild);
 		if (origin === "explicit") enforceModelScopes(resolved, scopes, "explicit", options?.onWarn);
 	}
 	if (resolved && scopes.some((scope) => scope.enforce === true && scope.strict === true)) {

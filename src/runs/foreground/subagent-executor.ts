@@ -33,7 +33,7 @@ import { handleWatchdogToolAction, WATCHDOG_TOOL_ACTIONS } from "../../watchdog/
 import type { MainWatchdogRuntime } from "../../watchdog/runtime.ts";
 import { applyWatchdogLaunchRules } from "../../watchdog/rules.ts";
 import { childWatchdogProgressForModel } from "../../watchdog/child-status.ts";
-import { knownModelProviders, normalizeParentModel, resolveEffectiveSubagentModel, resolveModelOrigin, resolveModelSelection, scopedModelIdsFromContext, type KnownProviders, type ModelOrigin, type ParentModel } from "../shared/model-resolution.ts";
+import { hasExplicitChildExtensions, knownModelProviders, normalizeParentModel, resolveEffectiveSubagentModel, resolveModelOrigin, resolveModelSelection, scopedModelIdsFromContext, type KnownProviders, type ModelOrigin, type ParentModel } from "../shared/model-resolution.ts";
 import { projectChainOutputSchemas, resolveEffectiveOutputSchema } from "../shared/child-launch-plan.ts";
 import { formatRetainedChildren, listRetainedChildren } from "../background/retained-children.ts";
 import { resolveModelScopesForAgent, type ModelScopeConfig } from "../shared/model-scope.ts";
@@ -3322,7 +3322,7 @@ function resolveStaticLaunchSummary(input: {
 			input.parentModel,
 			input.availableModels,
 			agentConfig?.modelProvider ?? input.currentProvider,
-			{ scope: modelScopes, knownProviders: input.knownProviders },
+			{ scope: modelScopes, knownProviders: input.knownProviders, deferQualifiedModelToChild: agentConfig ? hasExplicitChildExtensions(agentConfig) : false },
 		);
 	const thinkingOverride = externalRunner ? undefined : input.thinkingOverrideForTask();
 	const thinking = externalRunner ? undefined : resolveEffectiveThinking(model, thinkingOverride ?? agentConfig?.thinking);
@@ -3714,6 +3714,7 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 			? params.model ?? (externalRunnerWithoutExplicitModel ? undefined : a.model)
 			: resolveEffectiveSubagentModel(params.model as string | undefined, a.model, parentModel, availableModels, a.modelProvider ?? currentProvider, {
 				scope: modelScopes,
+				deferQualifiedModelToChild: hasExplicitChildExtensions(a),
 				source: modelOrigin === "explicit" ? "explicit" : "inherited",
 				knownProviders: asyncCtx.knownProviders,
 			});
@@ -4273,6 +4274,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		agentConfig.modelProvider ?? currentProvider,
 		{
 			scope: modelScopes,
+			deferQualifiedModelToChild: hasExplicitChildExtensions(agentConfig),
 			source: modelOrigin === "explicit" ? "explicit" : "inherited",
 			knownProviders,
 		},

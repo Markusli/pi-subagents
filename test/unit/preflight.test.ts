@@ -146,6 +146,24 @@ describe("public launch contract preflight", () => {
 		assert.equal(trusted.ok && trusted.contract.model, "openai/astra");
 	});
 
+	it("preflights a model supplied by a child-only extension without reinterpreting it under another provider", async () => {
+		const cwd = path.join(tempDir, "child-provider-repo");
+		const extension = path.join(tempDir, "child-only-provider.ts");
+		fs.writeFileSync(extension, "export default () => {};\n");
+		writeAgent(path.join(cwd, ".pi", "agents", "bridged.md"), `---\nname: bridged\ndescription: Model bridge fixture\nmodel: claude-bridge/claude-haiku-5-5\nsubagentOnlyExtensions:\n  - ${extension}\n---\nFixture.\n`);
+		writeAgent(path.join(cwd, ".pi", "agents", "plain.md"), `---\nname: plain\ndescription: No child provider\nmodel: claude-bridge/claude-haiku-5-5\n---\nFixture.\n`);
+		const availableModels = [
+			{ provider: "openai", id: "gpt-5-mini", fullId: "openai/gpt-5-mini" },
+			{ provider: "openrouter", id: "claude-bridge/claude-haiku-5-5", fullId: "openrouter/claude-bridge/claude-haiku-5-5" },
+		];
+		const knownProviders = () => ["openai", "openrouter"];
+		const bridged = await resolveSubagentLaunchContract({ agent: "bridged", cwd, availableModels, knownProviders });
+		assert.equal(bridged.ok, true);
+		if (bridged.ok) assert.equal(bridged.contract.model, "claude-bridge/claude-haiku-5-5");
+		await assert.rejects(resolveSubagentLaunchContract({ agent: "plain", cwd, availableModels: availableModels.slice(0, 1), knownProviders }), /Unknown subagent model/);
+		await assert.rejects(resolveSubagentLaunchContract({ agent: "bridged", cwd, model: "openai/no-such-model", availableModels, knownProviders }), /Unknown subagent model/);
+	});
+
 	it("resolves an ordinary single-agent contract without creating launch directories", async () => {
 		const cwd = path.join(tempDir, "repo");
 		fs.mkdirSync(cwd, { recursive: true });

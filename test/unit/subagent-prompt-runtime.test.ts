@@ -309,7 +309,7 @@ const PROMPT_WITH_EXPLICIT_SKILL = [
 	"\nCurrent date: 2026-04-16",
 ].join("");
 
-const CONFIGURED_SKILLS_SECTION = "\n\nThe following configured skills are available to this subagent.\nUse the read tool to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.\n\n<available_skills>\n  <skill>\n    <name>configured-skill</name>\n    <description>explicit agent skill</description>\n    <location>/tmp/configured-skill/SKILL.md</location>\n  </skill>\n</available_skills>";
+const CONFIGURED_SKILLS_SECTION = "\n\nThe following configured skill instructions were loaded from disk before this subagent started. Follow them when applicable.\nResolve relative references against each skill's location (the SKILL.md directory); read supporting files only when needed.\n\n<available_skills>\n  <skill>\n    <name>configured-skill</name>\n    <description>explicit agent skill</description>\n    <location>/tmp/configured-skill/SKILL.md</location>\n    <instructions><![CDATA[\nUse configured instructions.\n    ]]></instructions>\n  </skill>\n</available_skills>";
 
 describe("subagent prompt runtime", () => {
 	it("ignores an unconfigured path-based load", () => {
@@ -862,7 +862,7 @@ describe("subagent prompt runtime", () => {
 		assert.ok(!rewritten.includes("# Project Context"));
 	});
 
-	it("keeps configured lazy skill references when inherited skills are stripped", () => {
+	it("keeps explicitly bound skill instructions when inherited skills are stripped", () => {
 		const prompt = [
 			"You are a subagent.",
 			CONFIGURED_SKILLS_SECTION,
@@ -877,6 +877,7 @@ describe("subagent prompt runtime", () => {
 		});
 
 		assert.ok(rewritten.includes("<name>configured-skill</name>"));
+		assert.ok(rewritten.includes("Use configured instructions."));
 		assert.ok(rewritten.includes("/tmp/configured-skill/SKILL.md"));
 		assert.ok(!rewritten.includes("<name>safe-bash</name>"));
 		assert.ok(!rewritten.includes("# Project Context"));

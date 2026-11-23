@@ -118,7 +118,9 @@ export function shouldEmitOpenToolAttention(input: {
 	now?: number;
 }): boolean {
 	if (!input.config.enabled || !input.currentTool || input.currentToolStartedAt === undefined) return false;
-	if (isToolTimeoutExempt(input.currentTool)) return false;
+	// Bash is commonly a long-lived process; ordinary long-running status
+	// provides visibility without escalating a false needs-attention event.
+	if (input.currentTool === "bash" || isToolTimeoutExempt(input.currentTool)) return false;
 	const now = input.now ?? Date.now();
 	return Math.max(0, now - input.currentToolStartedAt) >= input.config.activeNoticeAfterMs;
 }

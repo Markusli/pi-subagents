@@ -625,9 +625,11 @@ To apply a shared extension policy to every agent that does not declare its own,
 
 Before the first model turn, the child runtime compares every explicit tool name with Pi's final filtered registry. A missing provider fails the run with the unavailable names and concrete `subagentOnlyExtensions`/`extensions` guidance, instead of letting a direct or chained child silently continue without its requested tools.
 
+A child-only extension can also register a model provider that the parent Pi registry does not know. For an agent explicitly declaring `extensions` or `subagentOnlyExtensions`, launch preflight preserves an unknown qualified `provider/id` for validation by the child rather than silently resolving an identically named model under a different parent provider. Known-provider typos and unqualified unknown models still fail at the parent; existing model-scope enforcement remains in effect, and an unavailable child-registered model fails at child startup.
+
 ## Skills
 
-Skills are `SKILL.md` files made available to an agent. The prompt includes skill metadata and the file location; the agent reads the full skill file only when the task matches.
+Skills are `SKILL.md` files made available to an agent. The prompt includes the instructions of explicitly bound skills, alongside their metadata and location. Supporting files are read on demand. Unbound skills are not injected.
 
 Discovery uses project-first precedence:
 
@@ -655,20 +657,22 @@ For chains, `skill` at the top level is additive. A step-level `skill` overrides
 Available skills use this shape in the child prompt:
 
 ```xml
-The following configured skills are available to this subagent.
-Use the read tool to load a skill's file when the task matches its description.
-When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.
+The following configured skill instructions were loaded from disk before this subagent started. Follow them when applicable.
+Resolve relative references against each skill's location (the SKILL.md directory); read supporting files only when needed.
 
 <available_skills>
   <skill>
     <name>safe-bash</name>
     <description>Run shell commands safely.</description>
     <location>/absolute/path/to/safe-bash/SKILL.md</location>
+    <instructions><![CDATA[
+Follow the bound safe-bash instructions.
+    ]]></instructions>
   </skill>
 </available_skills>
 ```
 
-If an agent has an explicit `tools` allowlist and resolved skills, `read` is added for that child run so the listed skill files can be loaded on demand.
+If an agent has an explicit `tools` allowlist and resolved skills, `read` is added for that child run so supporting skill files can be loaded on demand. Binding a skill increases the child's prompt size; bind only the skills needed for the task.
 
 Missing skills do not fail execution. The result summary shows a warning.
 

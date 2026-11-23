@@ -61,8 +61,8 @@ test("normal mode retains ordinary execution, explicit mode validates semantic r
 	assert.deepEqual(preflight.params.capabilityCeiling, launch.params.capabilityCeiling);
 	assert.ok(launch.params.capabilityCeiling?.allowedAgents?.includes("worker"));
 	assert.match(h.mode.applyPolicy({ action: "create", agent: "worker" }, process.cwd()).error ?? "", /does not permit/);
-	assert.equal(h.mode.applyPolicy({ workflow: "parallel", args: { tasks: [{ agent: "worker", task: "bounded change" }] } }, process.cwd()).error, undefined);
-	assert.match(h.mode.applyPolicy({ workflow: "parallel", args: { tasks: [{ agent: "not-a-role", task: "run" }] } }, process.cwd()).error ?? "", /user-owned semantic/);
+	assert.match(h.mode.applyPolicy({ workflow: "parallel", args: { tasks: [{ agent: "worker", task: "bounded change" }] } }, process.cwd()).error ?? "", /package-owned/);
+	assert.match(h.mode.applyPolicy({ workflow: "parallel", args: { tasks: [{ agent: "not-a-role", task: "run" }] } }, process.cwd()).error ?? "", /package-owned/);
 	assert.match(h.mode.applyPolicy({ workflow: true }, process.cwd()).error ?? "", /direct semantic/);
 });
 
@@ -98,7 +98,7 @@ test("fixed review and qualification workflows admit only their required built-i
 		}, root).error ?? "", /accepts direct semantic children/);
 		assert.match(h.mode.applyPolicy({
 			workflow: "parallel", args: { tasks: [{ agent: "worker", task: "bypass" }] },
-		}, root).error ?? "", /user-owned semantic roles/);
+		}, root).error ?? "", /package-owned/);
 	} finally {
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;

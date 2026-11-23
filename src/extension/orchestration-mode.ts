@@ -106,8 +106,8 @@ export function registerOrchestrationMode(pi: ExtensionAPI): OrchestrationMode {
 				return { params: restrictToUserRoles(params, cwd) };
 			}
 			if (params.workflow !== undefined || params.workflowScript !== undefined) {
-				// The newer harness provides a native named parallel workflow. Keep
-				// parallel child launches available rather than forcing sequential calls.
+				// Only package-owned fixed workflows may add their narrowly required
+				// built-in roles. Parallel independent work uses direct bounded launches.
 				if (params.workflowScript === undefined && typeof params.workflow === "string" && Object.hasOwn(FIXED_WORKFLOW_ROLES, params.workflow)
 					&& params.args && typeof params.args === "object") {
 					const requiredRoles = FIXED_WORKFLOW_ROLES[params.workflow]!;
@@ -117,16 +117,7 @@ export function registerOrchestrationMode(pi: ExtensionAPI): OrchestrationMode {
 					}
 					return { params: restrictToUserRoles(params, cwd, requiredRoles) };
 				}
-				if (params.workflow !== "parallel" || !params.args || typeof params.args !== "object") {
-					return { params, error: "Pi orchestration mode accepts direct semantic children or the native parallel workflow." };
-				}
-				const tasks = (params.args as { tasks?: unknown }).tasks;
-				if (!Array.isArray(tasks) || tasks.length === 0) return { params, error: "Parallel orchestration requires a non-empty tasks array." };
-				const roles = discoverAgents(cwd, "user").agents.filter((agent) => agent.source === "user").map((agent) => agent.name);
-				if (!tasks.every((task) => task && typeof task === "object" && roles.includes((task as { agent?: string }).agent ?? "") && typeof (task as { task?: unknown }).task === "string")) {
-					return { params, error: "All parallel orchestration children must have user-owned semantic roles and tasks." };
-				}
-				return { params: restrictToUserRoles(params, cwd) };
+				return { params, error: "Pi orchestration mode accepts direct semantic children or package-owned reviewed-implementation/evidence-qualification workflows." };
 			}
 			if (typeof params.agent !== "string" || typeof params.task !== "string") {
 				return { params, error: "Pi orchestration mode requires an agent and a bounded task." };

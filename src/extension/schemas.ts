@@ -131,6 +131,7 @@ const MissionLaunchOverride = Type.Unsafe({
 	anyOf: [
 		{ type: "object", additionalProperties: true },
 		{ type: "boolean" },
+		{ type: "string", pattern: "^\\s*\\{[\\s\\S]*\\}\\s*$" },
 	],
 });
 const MissionUpdateOverride = Type.Unsafe({ type: "object", additionalProperties: true });

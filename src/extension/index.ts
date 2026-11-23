@@ -72,7 +72,7 @@ import { recordWorkflowResumeRefusal, releaseWorkflowResumeClaim, resumedRunStar
 import { workflowResumeRefusal } from "../workflows/workflow-resume.ts";
 import { finalizeToolResult } from "./tool-result.ts";
 import { flattenSubagentToolOptions } from "./subagent-options.ts";
-import { collectGoalContinuationNotices } from "../missions/goal-driver.ts";
+import { claimGoalAutoDrive, collectGoalContinuationNotices } from "../missions/goal-driver.ts";
 import { restoreForegroundRunHistory } from "../runs/foreground/foreground-history.ts";
 import { createInterruptedElsewhereCollector } from "../runs/background/interrupted-elsewhere.ts";
 import { resolveMissionStoreLocation } from "../missions/store.ts";
@@ -392,6 +392,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		}, { placement: fleetViewPlacement, onWorkflowCoverageChange: setInlineWorkflowCoverage })
 		: undefined;
 	let goalTurnId = 0;
+	const autoDrivenGoalNotices = new Map<string, string>();
 	let releaseHostSessionLiveness = () => {};
 	const scheduledStoreRoot = config.scheduledRuns?.storeRoot === undefined ? undefined : resolveScheduledStoreRoot(config.scheduledRuns.storeRoot);
 	const scheduledRunManager = createScheduledRunManager({
@@ -853,11 +854,12 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 					const location = resolveMissionStoreLocation({ projectRoot: state.baseCwd, ...(config.missions ? { config: config.missions } : {}) });
 					const retainedChildren = listRetainedChildren(DIRS.async, ownerSessionId);
 					for (const notice of collectGoalContinuationNotices({ location, ownerSessionId, retainedChildren, turnId: goalTurnId })) {
+						const autoDrive = claimGoalAutoDrive(notice, autoDrivenGoalNotices);
 						handleSubagentControlNotice({
 							pi: parentWake,
 							state,
 							visibleControlNotices: new Set(),
-							details: { source: "goal", event: notice.event, noticeText: notice.message },
+							details: { source: "goal", event: notice.event, noticeText: notice.message, autoDrive },
 						});
 					}
 				} catch (error) {
@@ -1317,6 +1319,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	registerSubagentToolActivation(pi, {
 		mode: config.toolActivation,
+		shouldPreserveSubagent: () => orchestrationMode.isEnabled(),
 		// The channel's session_start poll already declared the reply tool for these; the replay must not drop it.
 		hasPendingSupervisorRequest: () => [...supervisorChannel.pending.values()].some((request) => request.expectsReply),
 		advertisedPrompt: async () => {

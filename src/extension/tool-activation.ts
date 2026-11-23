@@ -72,7 +72,7 @@ function addsToolsWithoutCheckpoint(model: ExtensionContext["model"]): boolean {
 }
 
 // Returns whether the loader is selected for this session. `replyOwed`: a child request already woke this session.
-function applyRecordedSelection(pi: ExtensionAPI, ctx: ExtensionContext, mode: "auto" | "dynamic", replyOwed: boolean): boolean {
+function applyRecordedSelection(pi: ExtensionAPI, ctx: ExtensionContext, mode: "auto" | "dynamic", replyOwed: boolean, preserveSubagent = false): boolean {
 	const available = pi.getAllTools();
 	if (!Array.isArray(available) || !Array.isArray(pi.getActiveTools())) return true;
 	if (!available.some((tool) => tool.name === LOADER_NAME)) return true;
@@ -143,19 +143,19 @@ function applyRecordedSelection(pi: ExtensionAPI, ctx: ExtensionContext, mode: "
 		const restore = source === undefined ? [] : available
 			.filter((tool) => unloadedNames.has(tool.name) && recorded.has(tool.name) && tool.sourceInfo.path === source)
 			.map((tool) => tool.name);
-		setSelection(pi, recorded.has(SUBAGENT_NAME) || startsEager, loaderSelected, recorded.has(waitRecord) || (!evidenced.has(waitRecord) && startsEager), replyOwed ? [...restore, PARENT_SUPERVISOR_NAME] : restore, replyOwed || recorded.has(PARENT_SUPERVISOR_NAME));
+		setSelection(pi, recorded.has(SUBAGENT_NAME) || startsEager || preserveSubagent, loaderSelected, recorded.has(waitRecord) || (!evidenced.has(waitRecord) && startsEager), replyOwed ? [...restore, PARENT_SUPERVISOR_NAME] : restore, replyOwed || recorded.has(PARENT_SUPERVISOR_NAME));
 		return loaderSelected;
 	}
 	// "auto" goes eager only for an empty session; any history keeps the tools it already sent.
 	const eager = mode === "auto" && messages.length === 0 && !addsToolsWithoutCheckpoint(ctx.model);
 	const kept = (name: string) => eager || (messages.length > 0 && pi.getActiveTools().includes(name));
-	setSelection(pi, kept(SUBAGENT_NAME), !eager, kept(waitToolName()), replyOwed ? [PARENT_SUPERVISOR_NAME] : [], replyOwed || messages.length > 0);
+	setSelection(pi, kept(SUBAGENT_NAME) || preserveSubagent, !eager, kept(waitToolName()), replyOwed ? [PARENT_SUPERVISOR_NAME] : [], replyOwed || messages.length > 0);
 	return !eager;
 }
 
 export function registerSubagentToolActivation(
 	pi: ExtensionAPI,
-	options: { advertisedPrompt: () => string | undefined | Promise<string | undefined>; mode?: ToolActivationMode; hasPendingSupervisorRequest?: () => boolean },
+	options: { advertisedPrompt: () => string | undefined | Promise<string | undefined>; mode?: ToolActivationMode; hasPendingSupervisorRequest?: () => boolean; shouldPreserveSubagent?: () => boolean },
 ): void {
 	const mode = options.mode ?? "auto";
 	// Same as --exclude-tools subagents_enable: without the loader, subagent stays active.
@@ -208,7 +208,7 @@ export function registerSubagentToolActivation(
 	const activationState = () => [LOADER_NAME, SUBAGENT_NAME].map((name) => pi.getActiveTools().includes(name)).join();
 	const replyOwed = () => options.hasPendingSupervisorRequest?.() === true;
 	const decide = (ctx: ExtensionContext) => {
-		loaderSelected = applyRecordedSelection(pi, ctx, mode, replyOwed());
+		loaderSelected = applyRecordedSelection(pi, ctx, mode, replyOwed(), options.shouldPreserveSubagent?.() === true);
 		undeclared = Array.isArray(pi.getActiveTools()) ? activationState() : undefined;
 	};
 	pi.on("session_start", (_event, ctx) => decide(ctx));

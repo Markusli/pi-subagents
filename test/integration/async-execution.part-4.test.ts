@@ -1187,12 +1187,12 @@ setTimeout(() => process.exit(90), 15000).unref();
 		}
 	});
 
-	it("notifies once for each distinct long-open background command", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+	it("notifies once for each distinct long-open non-Bash tool", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ steps: [
-			{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-first", toolName: "bash", args: { command: "sleep 2" } }] },
-			{ delay: 2200, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-first", toolName: "bash" }, events.toolResult("bash", "done")] },
-			{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-second", toolName: "bash", args: { command: "sleep 2" } }] },
-			{ delay: 2200, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-second", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "read-first", toolName: "read", args: { path: "one.txt" } }] },
+			{ delay: 2200, jsonl: [{ type: "tool_execution_end", toolCallId: "read-first", toolName: "read" }, events.toolResult("read", "done")] },
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "read-second", toolName: "read", args: { path: "two.txt" } }] },
+			{ delay: 2200, jsonl: [{ type: "tool_execution_end", toolCallId: "read-second", toolName: "read" }, events.toolResult("read", "done"), events.assistantMessage("Done")] },
 		] });
 		const id = `async-sequential-attention-${Date.now().toString(36)}`;
 		executeAsyncSingle(id, {
@@ -1334,7 +1334,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.equal(payload.success, true);
 	});
 
-	it("background open-tool attention survives an overlapping quick tool", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+	it("background long Bash stays informational after an overlapping quick tool", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({
 			steps: [
 				{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-1", toolName: "bash", args: { command: "sleep 2" } }] },
@@ -1369,7 +1369,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				needsAttentionAfterMs: 999_999,
 				activeNoticeAfterMs: 100,
 				failedToolAttemptsBeforeAttention: 3,
-				notifyOn: ["needs_attention"],
+				notifyOn: ["active_long_running", "needs_attention"],
 				notifyChannels: ["event", "async", "intercom"],
 			},
 		});
@@ -1379,39 +1379,42 @@ setTimeout(() => process.exit(90), 15000).unref();
 		let statusDuringEvent: AsyncStatusPayload | undefined;
 		while (Date.now() < deadline) {
 			if (fs.existsSync(eventsPath)) eventText = fs.readFileSync(eventsPath, "utf-8");
-			if (eventText.includes('"reason":"tool_open_threshold"') && fs.existsSync(statusPath)) {
+			if (eventText.includes('"type":"active_long_running"') && fs.existsSync(statusPath)) {
 				const status = JSON.parse(fs.readFileSync(statusPath, "utf-8")) as AsyncStatusPayload;
-				if (status.activityState === "needs_attention" && status.steps?.[0]?.activityState === "needs_attention") {
+				if (status.activityState === "active_long_running" && status.steps?.[0]?.activityState === "active_long_running" && status.currentTool === "bash") {
 					statusDuringEvent = status;
 					break;
 				}
 			}
-			if (eventText.includes('"reason":"tool_open_threshold"') && fs.existsSync(resultPath)) {
-				assert.fail("run completed before status.json exposed overlapping tool attention");
+			if (fs.existsSync(resultPath)) {
+				assert.fail("run completed before status.json exposed the long-running Bash call");
 			}
 			await new Promise((resolve) => setTimeout(resolve, 100));
 		}
 
-		assert.match(eventText, /"type":"needs_attention"/);
-		assert.match(eventText, /"reason":"tool_open_threshold"/);
-		assert.match(eventText, /"currentTool":"bash"/);
-		assert.ok(statusDuringEvent, "expected status.json to expose overlapping tool attention while the run is active");
+		assert.match(eventText, /"type":"active_long_running"/);
+		assert.match(eventText, /"reason":"time_threshold"/);
+		assert.ok(statusDuringEvent, "expected status.json to expose long-running Bash while active");
 		assert.equal(statusDuringEvent.currentTool, "bash");
 		assert.equal(statusDuringEvent.steps?.[0]?.currentTool, "bash");
 		await waitForAsyncResultFile(id);
+		const records = fs.readFileSync(eventsPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.equal(records.filter((record) => record.type === "subagent.control" && record.event?.type === "active_long_running").length, 1);
+		assert.equal(records.some((record) => record.type === "subagent.control" && record.event?.type === "needs_attention"), false);
+		assert.equal(records.some((record) => record.type === "subagent.control" && record.intercom), false);
 	});
 
-	it("background open-tool attention survives a supervisor request that ends first", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+	it("background non-Bash tool attention survives a supervisor request that ends first", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const id = `async-supervisor-then-tool-attention-${Date.now().toString(36)}`;
 		const supervisorReleasePath = path.join(tempDir, `${id}.supervisor`);
 		const finalReleasePath = path.join(tempDir, `${id}.final`);
 		mockPi.onCall({ steps: [
 			{ jsonl: [
-				{ type: "tool_execution_start", toolCallId: "bash-1", toolName: "bash", args: { command: "sleep 5" } },
+				{ type: "tool_execution_start", toolCallId: "read-1", toolName: "read", args: { path: "README.md" } },
 				{ type: "tool_execution_start", toolCallId: "decision", toolName: "contact_supervisor", args: { reason: "need_decision", message: "Choose" } },
 			] },
 			{ waitForPath: supervisorReleasePath, jsonl: [{ type: "tool_execution_end", toolCallId: "decision", toolName: "contact_supervisor" }] },
-			{ waitForPath: finalReleasePath, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-1", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
+			{ waitForPath: finalReleasePath, jsonl: [{ type: "tool_execution_end", toolCallId: "read-1", toolName: "read" }, events.toolResult("read", "done"), events.assistantMessage("Done")] },
 		] });
 		const eventsPath = path.join(ASYNC_DIR, id, "events.jsonl");
 		const statusPath = path.join(ASYNC_DIR, id, "status.json");
@@ -1437,7 +1440,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				await new Promise((resolve) => setTimeout(resolve, 50));
 			}
 			assert.ok(status?.steps?.[0]?.recentTools?.some((tool) => tool.tool === "contact_supervisor"), "expected the supervisor call to have ended");
-			assert.equal(status?.currentTool, "bash");
+				assert.equal(status?.currentTool, "read");
 			assert.equal(status?.steps?.[0]?.activityState, "needs_attention");
 			assert.equal(status?.activityState, "needs_attention");
 		} finally {

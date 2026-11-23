@@ -2246,6 +2246,8 @@ export interface ForegroundResumeChild {
 		acceptance?: AcceptanceInput;
 		output?: string | boolean;
 		outputMode?: OutputMode;
+		/** Originally resolved definition file, to reject same-name substitution on resume. */
+		agentFilePath?: string;
 	};
 	launchContractDigest?: string;
 	/** Private retained launch authority. Never project into status or result output. */

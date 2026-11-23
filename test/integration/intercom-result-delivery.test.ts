@@ -1307,6 +1307,38 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 		}
 	});
 
+	it("user-scoped resume refuses a persisted role that is no longer user-owned", async () => {
+		const runId = `resume-user-scope-${Date.now()}`;
+		const asyncDir = path.join(ASYNC_DIR, runId);
+		const sessionFile = path.join(tempDir, "user-scope-child.jsonl");
+		try {
+			fs.mkdirSync(asyncDir, { recursive: true });
+			fs.writeFileSync(sessionFile, "", "utf-8");
+			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
+				runId, sessionId: "session-123", mode: "single", state: "paused", startedAt: 100, lastUpdate: 200, cwd: tempDir,
+				steps: [{ agent: "runtime-writer", status: "paused", sessionFile }],
+			}, null, 2), "utf-8");
+			writeRecoveryDescriptor(asyncDir, runId, "runtime-writer", {
+				model: "anthropic/claude-sonnet-4:high",
+				tools: ["bash", "write"],
+			});
+			const { executor } = makeExecutor({ agents: [] });
+
+			const result = await executor.execute(
+				"resume-user-scope",
+				{ action: "resume", id: runId, message: "Continue.", agentScope: "user" },
+				new AbortController().signal,
+				undefined,
+				makeMinimalCtx(tempDir),
+			);
+
+			assert.equal(result.isError, true);
+			assert.match(result.content[0]?.text ?? "", /not an active user-owned role/);
+		} finally {
+			fs.rmSync(asyncDir, { recursive: true, force: true });
+		}
+	});
+
 	it("rejects concurrent direct revival of the same completed async session and releases ownership", async () => {
 		const releasePath = path.join(tempDir, "release-async-revival");
 		mockPi.onCall({ waitForPath: releasePath, output: "first revived answer" });
@@ -1789,10 +1821,12 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 
 		const completion = bus.emitted.find((event) => event.channel === SUBAGENT_FOREGROUND_COMPLETE_EVENT);
 		assert.ok(completion);
-		const payload = completion.payload as { success?: boolean; summary?: string };
+		const payload = completion.payload as { success?: boolean; summary?: string; results?: Array<{ acceptance?: { status?: string; explicit?: boolean } }> };
 		assert.equal(payload.success, false);
 		assert.match(payload.summary ?? "", /Acceptance rejected/);
 		assert.match(payload.summary ?? "", /final answer with rejected acceptance evidence/);
+		assert.equal(payload.results?.[0]?.acceptance?.status, "rejected");
+		assert.equal(payload.results?.[0]?.acceptance?.explicit, true);
 
 		const status = await executor.execute(
 			"foreground-detached-failed-status",
@@ -1803,6 +1837,67 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 		);
 		assert.match(status.content[0]?.text ?? "", /acceptance: rejected/);
 		assert.match(status.content[0]?.text ?? "", /error: Acceptance rejected/);
+	});
+
+	it("keeps inferred detached acceptance rejection orthogonal to foreground execution status", async () => {
+		const malformedReport = [
+			"final answer with malformed inferred acceptance evidence",
+			"```acceptance-report",
+			"{ not json",
+		].join("\n");
+		mockPi.onCall({
+			steps: [
+				{ jsonl: [events.toolStart("contact_supervisor", { reason: "need_decision", message: "Need a decision" })] },
+				{ delay: 75, jsonl: [events.assistantMessage(malformedReport)] },
+			],
+		});
+		const { executor, events: bus, state } = makeExecutor({ agents: [makeAgent("a", { systemPrompt: "Intercom orchestration channel:" })] });
+		let detachEmitted = false;
+		const original = await executor.execute(
+			"foreground-detached-inferred-rejection",
+			{ agent: "a", task: "ask supervisor" },
+			new AbortController().signal,
+			(update: { details?: { progress?: Array<{ currentTool?: string }> } }) => {
+				if (detachEmitted || !update.details?.progress?.some((entry) => entry.currentTool === "contact_supervisor")) return;
+				detachEmitted = true;
+				bus.emit(INTERCOM_DETACH_REQUEST_EVENT, { requestId: "single-detached-inferred-rejection" });
+			},
+			makeMinimalCtx(tempDir),
+		);
+		const runId = original.details?.runId;
+		assert.ok(runId);
+		assert.equal(original.details?.results?.[0]?.acceptance?.status, "pending");
+
+		const waited = await waitForSubagents({ id: runId, timeoutMs: 5000 }, undefined, {
+			state: state as never,
+			events: bus,
+			asyncDirRoot: path.join(tempDir, "async-runs"),
+			resultsDir: path.join(tempDir, "results"),
+		});
+		assert.equal(waited.isError, undefined);
+		assert.match(waited.content[0]?.text ?? "", /1 completed/);
+
+		const completion = bus.emitted.find((event) => event.channel === SUBAGENT_FOREGROUND_COMPLETE_EVENT);
+		assert.ok(completion);
+		const payload = completion.payload as {
+			success?: boolean;
+			summary?: string;
+			results?: Array<{ acceptance?: { status?: string; explicit?: boolean } }>;
+		};
+		assert.equal(payload.success, true, "inferred acceptance rejection must not become a lifecycle failure");
+		assert.equal(payload.results?.[0]?.acceptance?.status, "rejected");
+		assert.equal(payload.results?.[0]?.acceptance?.explicit, false);
+		assert.match(payload.summary ?? "", /final answer with malformed inferred acceptance evidence/);
+
+		const status = await executor.execute(
+			"foreground-detached-inferred-rejection-status",
+			{ action: "status", id: runId },
+			new AbortController().signal,
+			undefined,
+			makeMinimalCtx(tempDir),
+		);
+		assert.match(status.content[0]?.text ?? "", /completed, exit 0/);
+		assert.match(status.content[0]?.text ?? "", /acceptance: rejected/);
 	});
 
 
@@ -1941,6 +2036,31 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 		);
 		assert.equal(resumed.isError, true);
 		assert.doesNotMatch(resumed.content[0]?.text ?? "", /Revived foreground subagent/);
+		assert.equal(mockPi.callCount(), 0);
+	});
+
+	it("rejects a foreground resume that resolves a different definition for the same agent name", async () => {
+		const sessionFile = path.join(tempDir, "foreground-identity-child.jsonl");
+		fs.writeFileSync(sessionFile, "", "utf-8");
+		const { executor, state } = makeExecutor({ bridgeMode: "off", agents: [makeAgent("worker", { filePath: path.join(tempDir, "current", "worker.md") })] });
+		state.foregroundRuns.set("foreground-identity-run", {
+			runId: "foreground-identity-run",
+			mode: "single",
+			cwd: tempDir,
+			sessionId: "session-123",
+			updatedAt: Date.now(),
+			children: [{ agent: "worker", index: 0, status: "completed", sessionFile, resumeContract: { agentFilePath: path.join(tempDir, "persisted", "worker.md") } }],
+		});
+
+		const resumed = await executor.execute(
+			"foreground-identity-resume",
+			{ action: "resume", id: "foreground-identity-run", message: "Follow up" },
+			new AbortController().signal,
+			undefined,
+			makeMinimalCtx(tempDir),
+		);
+		assert.equal(resumed.isError, true);
+		assert.match(resumed.content[0]?.text ?? "", /persisted agent 'worker'/);
 		assert.equal(mockPi.callCount(), 0);
 	});
 

@@ -62,7 +62,7 @@ describe("mutating tool supervision", () => {
 });
 
 describe("subagent control attention state", () => {
-	it("notifies once for each distinct long-open tool call even when notice text matches", () => {
+	it("deduplicates a long-open tool call without conflating distinct calls", () => {
 		const seen = new Set<string>();
 		const event = buildControlEvent({ to: "needs_attention", runId: "run", agent: "worker", reason: "tool_open_threshold", currentTool: "bash", toolCallId: "first", hasCommandController: true });
 		assert.equal(claimControlNotification(resolveControlConfig(), event, seen), true);
@@ -187,7 +187,7 @@ describe("subagent control attention state", () => {
 		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "bash", currentToolStartedAt: 0, now: 999_999 }), false);
 		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "read", currentToolStartedAt: 0, now: 240_000 }), true);
 		assert.equal(shouldEmitOpenToolAttention({ config: defaults, currentTool: "contact_supervisor", currentToolStartedAt: 0, now: 999_999 }), false);
-		assert.equal(shouldEmitOpenToolAttention({ config: { ...defaults, enabled: false }, currentTool: "bash", currentToolStartedAt: 0, now: 999_999 }), false);
+		assert.equal(shouldEmitOpenToolAttention({ config: { ...defaults, enabled: false }, currentTool: "read", currentToolStartedAt: 0, now: 999_999 }), false);
 	});
 
 	it("supports opt-in turn and token long-running thresholds", () => {
@@ -332,7 +332,6 @@ describe("subagent control attention state", () => {
 			const event = buildControlEvent({ to: "needs_attention", runId: "run-1", agent: "worker", ...input });
 			const message = formatControlNoticeMessage(event);
 			assert.match(message, /Top-level live async nudge:/);
-			assert.doesNotMatch(message, /A queued steer does not cancel/);
 		}
 	});
 

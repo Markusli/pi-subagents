@@ -839,12 +839,13 @@ function foregroundChildActivityFromProgress(progress: SingleResult["progress"] 
 	};
 }
 
-type RememberedForegroundRunInput = { modelResponseAliases?: Record<string, string[]>; runId: string; mode: "single" | "parallel" | "chain"; cwd: string; sessionId: string | null; params: SubagentParamsLike; effectiveOutput?: string | boolean; effectiveOutputMode: OutputMode; extensionBindings?: ExtensionBindings; requiredExtensions?: SteeringRecoveryDescriptor["requiredExtensions"] };
+type RememberedForegroundRunInput = { modelResponseAliases?: Record<string, string[]>; agentFilePath?: string; runId: string; mode: "single" | "parallel" | "chain"; cwd: string; sessionId: string | null; params: SubagentParamsLike; effectiveOutput?: string | boolean; effectiveOutputMode: OutputMode; extensionBindings?: ExtensionBindings; requiredExtensions?: SteeringRecoveryDescriptor["requiredExtensions"] };
 
 /** One remembered child: the result's outcome plus the launch contract that resume needs. */
 function rememberedForegroundChild(input: RememberedForegroundRunInput, result: Partial<SingleResult> & Pick<SingleResult, "agent">, index: number, status: ForegroundResumeChild["status"], updatedAt: number): ForegroundResumeChild {
 	const resumeContract = omitUndefinedProperties({
 		modelResponseAliases: input.modelResponseAliases,
+		agentFilePath: input.agentFilePath,
 		outputSchema: input.params.outputSchema,
 		agentContract: input.params.agentContract,
 		acceptance: input.params.acceptance,
@@ -2114,6 +2115,35 @@ async function resumeAsyncRun(input: {
 			details: { mode: "management", results: [] },
 		};
 	}
+	// A scoped resume may find a same-named user agent in place of the
+	// project agent that actually produced the retained child. Never silently
+	// substitute a different agent definition on the real recovery path.
+	const persistedAgentFilePath = recoveryDescriptor?.agentFilePath
+		?? (target.source === "foreground" ? target.resumeContract?.agentFilePath : undefined);
+	if (persistedAgentFilePath && discoveredAgentConfig?.filePath !== persistedAgentFilePath) {
+		return {
+			content: [{ type: "text", text: `Cannot resume: persisted agent '${target.agent}' is defined at '${persistedAgentFilePath}', but the current '${scope}' scope resolves a different agent definition. Start a new run instead of substituting a different role.` }],
+			isError: true,
+			details: { mode: "management", results: [] },
+		};
+	}
+	// The request may narrow an existing retained ceiling; that restriction
+	// must apply before worktree mutation, capacity transfer, or child creation.
+	const resumeCapabilityCeiling = intersectSubagentCapabilityCeilings(
+		recoveryDescriptor?.capabilityCeiling
+			?? (target.source === "foreground" || (target.source === "async" && target.mode === "workflow") ? target.capabilityCeiling : undefined),
+		input.params.capabilityCeiling,
+		resolveCurrentSubagentCapabilityCeiling(input.ctx.sessionManager.getSessionId() ?? undefined),
+	);
+	try {
+		assertAgentAllowedByCapabilityCeiling(target.agent, resumeCapabilityCeiling);
+	} catch (error) {
+		return {
+			content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+			isError: true,
+			details: { mode: "management", results: [] },
+		};
+	}
 	// Before any worktree protection or chain attachment: a launch that required a launcher and agent definition
 	// resumes only while both still hold.
 	const requiredLauncher = recoveryDescriptor?.requiredLauncher;
@@ -2449,7 +2479,7 @@ async function resumeAsyncRun(input: {
 		...(input.params.toolBudget !== undefined ? { toolBudget: input.params.toolBudget } : {}),
 		// Recovery descriptors, remembered foreground runs, and current workflow roots
 		// preserve parent authority before the selected agent's descendant ceiling.
-		capabilityCeiling: intersectSubagentCapabilityCeilings(recoveryDescriptor?.capabilityCeiling ?? (target.source === "foreground" || (target.source === "async" && target.mode === "workflow") ? target.capabilityCeiling : undefined), resolveCurrentSubagentCapabilityCeiling(input.ctx.sessionManager.getSessionId() ?? undefined)),
+		capabilityCeiling: resumeCapabilityCeiling,
 		runFanoutBudget: input.params.runFanoutBudget ?? recoveryDescriptor?.runFanoutBudget ?? createRunFanoutBudget(runId, resolveMaxSubagentSpawnsPerRun(input.deps.config.maxSubagentSpawnsPerRun)),
 		parentWorkflowRunId: input.params.workflowParentRunId,
 		workflowKey: input.params.workflowKey,
@@ -4603,7 +4633,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 				// The detach receipt predates the session file that resume needs.
 				const sessionFile = childSessionFile && fs.existsSync(childSessionFile) ? childSessionFile : undefined;
 				const stopped = { ...launched, detached: undefined, stopped: true, exitCode: 1, error: RUNTIME_REPLACED_STOP_ERROR, finalOutput: RUNTIME_REPLACED_STOP_ERROR, sessionFile };
-				rememberForegroundRun(deps.state, { modelResponseAliases, runId, mode: "single", cwd: singleCwd, sessionId: data.parentSessionId, results: [stopped], params, effectiveOutput, effectiveOutputMode, extensionBindings: params.extensionBindings, requiredExtensions });
+				rememberForegroundRun(deps.state, { modelResponseAliases, agentFilePath: agentConfig.filePath, runId, mode: "single", cwd: singleCwd, sessionId: data.parentSessionId, results: [stopped], params, effectiveOutput, effectiveOutputMode, extensionBindings: params.extensionBindings, requiredExtensions });
 				// A child detached during creation has no controls yet; stop it as soon as they arrive.
 				if (childSessionControls) childSessionControls.stop(RUNTIME_REPLACED_STOP_ERROR);
 				else pendingRuntimeStop = RUNTIME_REPLACED_STOP_ERROR;
@@ -4670,7 +4700,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		usageBudget: usageBudgetState(data.usageBudget, totalCost),
 		...(worktreeHandoff?.reference ? { parallelHandoff: worktreeHandoff.reference } : {}),
 	}));
-	rememberForegroundRun(deps.state, { modelResponseAliases, runId, mode: "single", cwd: singleCwd, sessionId: data.parentSessionId, results: details.results, params, effectiveOutput, effectiveOutputMode, extensionBindings: params.extensionBindings, requiredExtensions });
+	rememberForegroundRun(deps.state, { modelResponseAliases, agentFilePath: agentConfig.filePath, runId, mode: "single", cwd: singleCwd, sessionId: data.parentSessionId, results: details.results, params, effectiveOutput, effectiveOutputMode, extensionBindings: params.extensionBindings, requiredExtensions });
 
 	const suppressRoutineResultIntercom = shouldSuppressRoutineResultIntercom({ suppressRoutineResultIntercom: params.suppressRoutineResultIntercom, results: [r] });
 	if (!r.detached && !r.interrupted && !suppressRoutineResultIntercom) {

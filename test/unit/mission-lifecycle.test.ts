@@ -10,7 +10,7 @@ import {
 	readMissionBinding,
 	syncMissionFromAsyncCompletion,
 } from "../../src/missions/lifecycle.ts";
-import { readMission } from "../../src/missions/store.ts";
+import { listMissions, readMission, resolveMissionStoreLocation } from "../../src/missions/store.ts";
 import { PROMPT_REDACTED } from "../../src/shared/utils.ts";
 
 function projectFixture() {
@@ -26,12 +26,14 @@ describe("mission launch lifecycle", () => {
 			summary: "Review the active backlog",
 			objective: "Find ready work",
 			goal: true,
+			autoDrive: true,
 			budget: { tokens: 400000 },
 			labels: ["review"],
 		}), {
 			title: "Review the active backlog",
 			objective: "Find ready work",
 			goal: true,
+			autoDrive: true,
 			budget: { tokens: 400000 },
 			labels: ["review"],
 		});
@@ -42,6 +44,63 @@ describe("mission launch lifecycle", () => {
 		assert.throws(() => validateMissionLaunch({ title: " " }), /non-empty string/);
 		assert.throws(() => validateMissionLaunch({ title: "Title", goal: false }), /must be true/);
 		assert.throws(() => validateMissionLaunch({ title: "Title", goal: true }), /budget is required/);
+		assert.throws(() => validateMissionLaunch({ title: "Title", autoDrive: true }), /goal must be true/);
+	});
+
+	it("persists auto-drive on ordinary mission-bound launches", () => {
+		const test = projectFixture();
+		try {
+			const binding = prepareMissionLaunch({
+				params: {
+					workflow: "reviewed-implementation",
+					args: { task: "Implement", gate: "npm test" },
+					mission: { title: "Autonomous campaign", goal: true, autoDrive: true, budget: { tokens: 1000 } },
+				},
+				projectRoot: test.projectRoot,
+				config: test.missionConfig,
+				ownerSessionId: "session-1",
+			});
+			assert.ok(binding);
+			assert.deepEqual(readMission(binding.location, binding.missionId).goal, { status: "active", autoDrive: true });
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps string mission values object-only on ordinary launches", () => {
+		const test = projectFixture();
+		try {
+			assert.throws(() => prepareMissionLaunch({
+				params: { mission: JSON.stringify({ title: "String mission" }), task: "Do work" },
+				projectRoot: test.projectRoot,
+				config: test.missionConfig,
+			}), /mission must be an object/);
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
+	});
+
+	it("reuses the missionId returned by mission.create on a later launch", () => {
+		const test = projectFixture();
+		try {
+			const ctx = { cwd: test.projectRoot, agentDir: test.root, config: test.missionConfig, currentSessionId: "session-1" };
+			const created = handleMissionAction("mission.create", { mission: { title: "Continuity mission" } }, ctx);
+			const missionId = created.details?.missionId;
+			assert.ok(missionId);
+			assert.equal(listMissions(resolveMissionStoreLocation({ projectRoot: test.projectRoot, config: test.missionConfig })).records.length, 1);
+
+			const binding = prepareMissionLaunch({
+				params: { missionId, task: "Continue the work" },
+				projectRoot: test.projectRoot,
+				config: test.missionConfig,
+			});
+			assert.equal(binding?.missionId, missionId);
+			assert.equal(binding?.autoCreated, false);
+			assert.equal(readMission(binding!.location, missionId).status, "active");
+			assert.equal(listMissions(binding!.location).records.length, 1, "reusing missionId must not create another mission record");
+		} finally {
+			fs.rmSync(test.root, { recursive: true, force: true });
+		}
 	});
 
 	it("creates missions by default for task launches and honors explicit opt-out", () => {

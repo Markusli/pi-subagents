@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { registerOrchestrationMode } from "../../src/extension/orchestration-mode.ts";
+import { clearAgentDiscoveryCache, discoverAgents } from "../../src/agents/agents.ts";
 
 function harness() {
 	const events = new Map<string, (...args: any[]) => unknown>();
@@ -60,4 +64,45 @@ test("normal mode retains ordinary execution, explicit mode validates semantic r
 	assert.equal(h.mode.applyPolicy({ workflow: "parallel", args: { tasks: [{ agent: "worker", task: "bounded change" }] } }, process.cwd()).error, undefined);
 	assert.match(h.mode.applyPolicy({ workflow: "parallel", args: { tasks: [{ agent: "not-a-role", task: "run" }] } }, process.cwd()).error ?? "", /user-owned semantic/);
 	assert.match(h.mode.applyPolicy({ workflow: true }, process.cwd()).error ?? "", /direct semantic/);
+});
+
+test("fixed review and qualification workflows admit only their required built-ins without user role definitions", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-mode-workflows-"));
+	const agentDir = join(root, "agent");
+	mkdirSync(agentDir);
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	try {
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		clearAgentDiscoveryCache();
+		const discovered = discoverAgents(root, "user").agents;
+		for (const role of ["worker", "reviewer", "verifier"]) {
+			assert.equal(discovered.find((agent) => agent.name === role)?.source, "builtin");
+		}
+		const h = harness();
+		await h.commands.get("orchestrate")?.("on", h.ctx);
+		const implementation = h.mode.applyPolicy({
+			workflow: "reviewed-implementation", args: { task: "Fix a bounded bug" },
+		}, root);
+		assert.equal(implementation.error, undefined);
+		assert.equal(implementation.params.agentScope, "user");
+		assert.deepEqual(implementation.params.capabilityCeiling?.allowedAgents, ["reviewer", "worker"]);
+		const qualification = h.mode.applyPolicy({
+			workflow: "evidence-qualification", args: { contract: "Verify", claims: [{ id: "a", claim: "A" }] },
+		}, root);
+		assert.equal(qualification.error, undefined);
+		assert.deepEqual(qualification.params.capabilityCeiling?.allowedAgents, ["verifier"]);
+		const direct = h.mode.applyPolicy({ agent: "worker", task: "unapproved direct role" }, root);
+		assert.match(direct.error ?? "", /not a user-owned/);
+		assert.match(h.mode.applyPolicy({
+			workflow: "reviewed-implementation", workflowScript: "return 1", args: { task: "Fix" },
+		}, root).error ?? "", /accepts direct semantic children/);
+		assert.match(h.mode.applyPolicy({
+			workflow: "parallel", args: { tasks: [{ agent: "worker", task: "bypass" }] },
+		}, root).error ?? "", /user-owned semantic roles/);
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		clearAgentDiscoveryCache();
+		rmSync(root, { recursive: true, force: true });
+	}
 });

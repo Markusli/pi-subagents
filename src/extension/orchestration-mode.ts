@@ -9,6 +9,10 @@ const MANAGEMENT_ACTIONS = new Set([
 	"mission.list", "mission.show", "mission.update", "mission.resolve-decision", "mission.close",
 	"doctor", "guide", "command.status", "command.yield", "command.cancel",
 ]);
+const FIXED_WORKFLOW_ROLES: Readonly<Record<string, readonly string[]>> = {
+	"reviewed-implementation": ["worker", "reviewer"],
+	"evidence-qualification": ["verifier"],
+};
 const PROMPT = `<orchestration_mode>
 You are the coordinator of this Pi session, not a separate orchestrator child. The routing contract in ~/.pi/agent/ROUTING.md remains authoritative. Own the outcome, evidence, sequencing, and completion decision until it is proven or genuinely blocked.
 
@@ -26,8 +30,11 @@ export interface OrchestrationMode {
 
 export function registerOrchestrationMode(pi: ExtensionAPI): OrchestrationMode {
 	let enabled = false;
-	const restrictToUserRoles = (params: SubagentParamsLike, cwd: string): SubagentParamsLike => {
-		const roles = discoverAgents(cwd, "user").agents.filter((agent) => agent.source === "user").map((agent) => agent.name).sort();
+	const restrictToUserRoles = (params: SubagentParamsLike, cwd: string, additionalRoles: readonly string[] = []): SubagentParamsLike => {
+		const roles = [...new Set([
+			...discoverAgents(cwd, "user").agents.filter((agent) => agent.source === "user").map((agent) => agent.name),
+			...additionalRoles,
+		])].sort();
 		return {
 			...params,
 			agentScope: "user",
@@ -101,8 +108,14 @@ export function registerOrchestrationMode(pi: ExtensionAPI): OrchestrationMode {
 			if (params.workflow !== undefined || params.workflowScript !== undefined) {
 				// The newer harness provides a native named parallel workflow. Keep
 				// parallel child launches available rather than forcing sequential calls.
-				if (params.workflow === "reviewed-implementation" && params.args && typeof params.args === "object") {
-					return { params: restrictToUserRoles(params, cwd) };
+				if (params.workflowScript === undefined && typeof params.workflow === "string" && Object.hasOwn(FIXED_WORKFLOW_ROLES, params.workflow)
+					&& params.args && typeof params.args === "object") {
+					const requiredRoles = FIXED_WORKFLOW_ROLES[params.workflow]!;
+					const available = discoverAgents(cwd, "user").agents;
+					if (requiredRoles.some((role) => !available.some((agent) => agent.name === role))) {
+						return { params, error: `Workflow '${params.workflow}' requires available roles: ${requiredRoles.join(", ")}.` };
+					}
+					return { params: restrictToUserRoles(params, cwd, requiredRoles) };
 				}
 				if (params.workflow !== "parallel" || !params.args || typeof params.args !== "object") {
 					return { params, error: "Pi orchestration mode accepts direct semantic children or the native parallel workflow." };

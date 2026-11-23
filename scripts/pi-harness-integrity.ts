@@ -20,6 +20,11 @@ const REQUIRED: readonly [string, readonly RegExp[]][] = [
 	["src/workflows/workflow-resources.ts", [/name: "reviewed-implementation"/, /name: "evidence-qualification"/]],
 	["src/agents/builtin-names.ts", [/"verifier"/]],
 	["agents/verifier.md", [/name: verifier/, /acceptanceRole: read-only/]],
+	// Local guarantees that earlier package replacements silently displaced.
+	["src/agents/skills.ts", [/configured skill instructions were loaded from disk/, /<instructions><!\[CDATA\[/, /snapshotsByRegistration/, /skillExclusions/]],
+	["src/runs/shared/model-resolution.ts", [/hasExplicitChildExtensions/, /childOwnedQualifiedModel/, /deferQualifiedModelToChild/]],
+	["src/api/preflight.ts", [/deferQualifiedModelToChild: hasExplicitChildExtensions\(agent\)/]],
+	["src/runs/shared/subagent-control.ts", [/currentTool === "bash" \|\| isToolTimeoutExempt/]],
 ];
 
 function readJson(file: string): unknown {

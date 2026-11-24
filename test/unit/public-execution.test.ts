@@ -248,3 +248,13 @@ describe("public subagent execution normalization", () => {
 		}
 	});
 });
+
+describe("direct-child host preflight", () => {
+	it("passes the exact task through to the preflight handler", () => {
+		const params = { action: "preflight", agent: "experiment-spot-gpu", task: "experiments/probe.yaml", cwd: "/worktree", async: true };
+		assert.deepEqual(normalizePublicSubagentExecution(params), { ok: true, params });
+	});
+	it("continues to reject tasks on unrelated management actions", () => {
+		assert.equal(normalizePublicSubagentExecution({ action: "list", task: "experiments/probe.yaml" }).ok, false);
+	});
+});

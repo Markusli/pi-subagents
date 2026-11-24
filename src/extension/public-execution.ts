@@ -240,7 +240,8 @@ export function normalizePublicSubagentExecution<T extends PublicSubagentExecuti
 		if (hasWorkflowInput) {
 			return { ok: false, error: `Workflow execution must omit action; only validate and schedule.create accept action with ${RAW_SCRIPT_FORMS}.`, mode: "management" };
 		}
-		if (params.task !== undefined) {
+		// Preflight resolves the exact direct-child task without starting it.
+		if (params.task !== undefined && normalizedAction !== "preflight") {
 			return { ok: false, error: "Structured single-child task cannot be combined with a management/control action.", mode: "management" };
 		}
 		return { ok: true, params: { ...params, action: normalizedAction } };

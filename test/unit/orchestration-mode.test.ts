@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerOrchestrationMode } from "../../src/extension/orchestration-mode.ts";
@@ -48,22 +48,37 @@ test("orchestration is explicit, branch-local, and appends instructions without 
 });
 
 test("normal mode retains ordinary execution, explicit mode validates semantic roles", async () => {
-	const h = harness();
-	const unowned = { agent: "not-a-role", task: "run" };
-	assert.equal(h.mode.applyPolicy(unowned, process.cwd()).error, undefined);
-	await h.commands.get("orchestrate")?.("on", h.ctx);
-	assert.match(h.mode.applyPolicy(unowned, process.cwd()).error ?? "", /not a user-owned/);
-	const preflight = h.mode.applyPolicy({ action: "preflight", agent: "worker", task: "run" }, process.cwd());
-	assert.equal(preflight.error, undefined);
-	assert.equal(preflight.params.agentScope, "user");
-	const launch = h.mode.applyPolicy({ agent: "worker", task: "run" }, process.cwd());
-	assert.equal(launch.params.agentScope, "user");
-	assert.deepEqual(preflight.params.capabilityCeiling, launch.params.capabilityCeiling);
-	assert.ok(launch.params.capabilityCeiling?.allowedAgents?.includes("worker"));
-	assert.match(h.mode.applyPolicy({ action: "create", agent: "worker" }, process.cwd()).error ?? "", /does not permit/);
-	assert.match(h.mode.applyPolicy({ workflow: "parallel", args: { tasks: [{ agent: "worker", task: "bounded change" }] } }, process.cwd()).error ?? "", /package-owned/);
-	assert.match(h.mode.applyPolicy({ workflow: "parallel", args: { tasks: [{ agent: "not-a-role", task: "run" }] } }, process.cwd()).error ?? "", /package-owned/);
-	assert.match(h.mode.applyPolicy({ workflow: true }, process.cwd()).error ?? "", /direct semantic/);
+	const root = mkdtempSync(join(tmpdir(), "pi-mode-roles-"));
+	const agentDir = join(root, "agent");
+	mkdirSync(join(agentDir, "agents"), { recursive: true });
+	writeFileSync(join(agentDir, "agents", "worker.md"), "---\nname: worker\ndescription: Worker\n---\n", "utf-8");
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	try {
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		clearAgentDiscoveryCache();
+		assert.equal(discoverAgents(root, "user").agents.find((agent) => agent.name === "worker")?.source, "user");
+		const h = harness();
+		const unowned = { agent: "not-a-role", task: "run" };
+		assert.equal(h.mode.applyPolicy(unowned, process.cwd()).error, undefined);
+		await h.commands.get("orchestrate")?.("on", h.ctx);
+		assert.match(h.mode.applyPolicy(unowned, process.cwd()).error ?? "", /not a user-owned/);
+		const preflight = h.mode.applyPolicy({ action: "preflight", agent: "worker", task: "run" }, process.cwd());
+		assert.equal(preflight.error, undefined);
+		assert.equal(preflight.params.agentScope, "user");
+		const launch = h.mode.applyPolicy({ agent: "worker", task: "run" }, process.cwd());
+		assert.equal(launch.params.agentScope, "user");
+		assert.deepEqual(preflight.params.capabilityCeiling, launch.params.capabilityCeiling);
+		assert.ok(launch.params.capabilityCeiling?.allowedAgents?.includes("worker"));
+		assert.match(h.mode.applyPolicy({ action: "create", agent: "worker" }, process.cwd()).error ?? "", /does not permit/);
+		assert.match(h.mode.applyPolicy({ workflow: "parallel", args: { tasks: [{ agent: "worker", task: "bounded change" }] } }, process.cwd()).error ?? "", /package-owned/);
+		assert.match(h.mode.applyPolicy({ workflow: "parallel", args: { tasks: [{ agent: "not-a-role", task: "run" }] } }, process.cwd()).error ?? "", /package-owned/);
+		assert.match(h.mode.applyPolicy({ workflow: true }, process.cwd()).error ?? "", /direct semantic/);
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		clearAgentDiscoveryCache();
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("fixed review and qualification workflows admit only their required built-ins without user role definitions", async () => {

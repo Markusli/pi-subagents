@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fsDefault, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -1226,7 +1227,7 @@ External prompt.
 		assert.match(result.message, /cannot bind Pi skills/);
 	});
 
-	it("fails closed when a cached skill path becomes stale or unreadable", async () => {
+	it("fails closed when a cached skill path becomes stale or unreadable", async (t) => {
 		const cwd = path.join(tempDir, "stale-skill");
 		writeSkill(cwd, "project-skill");
 		writeAgent(path.join(cwd, ".pi", "agents", "worker.md"), `---
@@ -1247,11 +1248,31 @@ Project prompt.
 
 		writeSkill(cwd, "project-skill");
 		clearSkillCache();
-		fs.chmodSync(skillPath, 0o000);
-		const unreadable = await resolveSubagentLaunchContract({ agent: "worker", cwd });
-		assert.equal(unreadable.ok, false);
-		assert.equal(unreadable.code, "missing_skill");
-		fs.chmodSync(skillPath, 0o600);
+		assert.equal((await resolveSubagentLaunchContract({ agent: "worker", cwd })).ok, true);
+		// chmod(000) does not deny reads on Windows. Inject the actual filesystem
+		// access failure after resolving a readable, cached skill on every platform.
+		const accessSync = fsDefault.accessSync;
+		const deny = t.mock.method(fsDefault, "accessSync", (file: fs.PathLike, mode?: number) => {
+			if (String(file) === skillPath && mode === fs.constants.R_OK) {
+				throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+			}
+			return accessSync(file, mode);
+		});
+		syncBuiltinESMExports();
+		try {
+			const unreadable = await resolveSubagentLaunchContract({ agent: "worker", cwd });
+			assert.equal(unreadable.ok, false);
+			assert.equal(unreadable.code, "missing_skill");
+			assert.match(unreadable.message, /permission denied/);
+		} finally {
+			deny.mock.restore();
+			syncBuiltinESMExports();
+		}
+		fs.rmSync(skillPath);
+		fs.mkdirSync(skillPath);
+		const nonFile = await resolveSubagentLaunchContract({ agent: "worker", cwd });
+		assert.equal(nonFile.ok, false);
+		assert.equal(nonFile.code, "missing_skill");
 	});
 
 	it("requires native read access when a bound skill can reference supporting files", async () => {

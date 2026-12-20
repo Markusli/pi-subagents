@@ -101,6 +101,7 @@ interface MinimalCtx {
 	hasUI: boolean;
 	ui: Record<string, never>;
 	sessionManager: {
+		getBranch: () => [];
 		getSessionId: () => string;
 		getSessionFile: () => string | null;
 	};
@@ -116,6 +117,7 @@ export function makeMinimalCtx(cwd: string): MinimalCtx {
 		hasUI: false,
 		ui: {},
 		sessionManager: {
+			getBranch: () => [],
 			getSessionId: () => "session-123",
 			getSessionFile: () => null,
 		},

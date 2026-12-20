@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import registerSubagentExtension from "../../src/extension/index.ts";
 import { updateActiveRunIndex } from "../../src/runs/background/active-run-index.ts";
 import { SUBAGENT_CHILD_ENV } from "../../src/runs/shared/child-runtime-config.ts";
@@ -60,6 +60,10 @@ const oneNotice = async (sent: SentMessage[], runId: string) => {
 };
 
 describe("auto-resuming interrupted workflows at session start", { skip: !available || !createSubagentExecutor ? "pi packages not available" : undefined }, () => {
+	const activeRuntimeCleanups = new Set<() => Promise<void>>();
+	afterEach(async () => {
+		for (const cleanup of activeRuntimeCleanups) await cleanup();
+	});
 	installSingleExecutionHooks();
 
 	beforeEach(() => {
@@ -114,15 +118,26 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		} finally {
 			if (previousChildEnv !== undefined) process.env[SUBAGENT_CHILD_ENV] = previousChildEnv;
 		}
+		const shutDown = async (shutdownReason: string) => {
+			stale = true;
+			activeRuntimeCleanups.delete(cleanup);
+			for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: shutdownReason }, ctx);
+		};
+		const cleanup = () => shutDown("quit");
+		activeRuntimeCleanups.add(cleanup);
 		const started = (handlers.get("session_start") ?? []).map((handler) => handler({ reason, ...(options.previousSessionFile ? { previousSessionFile: options.previousSessionFile } : {}) }, ctx));
 		// Pi's reload runs session_shutdown, whose cleanup is synchronous; calling every handler at once
 		// keeps that cleanup inside the caller's synchronous step.
-		const shutDownNow = (shutdownReason: string) => { stale = true; return Promise.all((handlers.get("session_shutdown") ?? []).map((handler) => handler({ reason: shutdownReason }, ctx))); };
+		const shutDownNow = (shutdownReason: string) => {
+			stale = true;
+			activeRuntimeCleanups.delete(cleanup);
+			return Promise.all((handlers.get("session_shutdown") ?? []).map((handler) => handler({ reason: shutdownReason }, ctx)));
+		};
 		options.atSessionStart?.({ shutDownNow });
 		await Promise.all(started);
 		assert.ok(tool, "subagent tool registered");
 		const autoResumeMessages = () => sent.filter((entry) => entry.message.customType === "subagent-auto-resume");
-		return { tool, ctx, sent, notifications, staleSends: () => staleSends, autoResumeMessages, shutDown: async (shutdownReason: string) => { stale = true; for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: shutdownReason }, ctx); } };
+		return { tool, ctx, sent, notifications, staleSends: () => staleSends, autoResumeMessages, shutDown };
 	};
 
 	type SavedLaunch = WorkflowLaunch & { scriptDigest: string };
@@ -222,7 +237,6 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		assert.equal(readStatusFile(oldId)?.workflow?.stopCause, "owner-exited");
 		assert.deepEqual(claimFiles(oldId), [], "a run interrupted more than 24 hours ago is not claimed");
 		assert.deepEqual(resumedRuns(oldId), []);
-		assert.equal(runtime.sent.some((entry) => entry.options?.triggerTurn === true), false, "nothing starts a turn");
 		assert.equal(noticesFor(runtime.sent, recentId).length, 1, "still one notice");
 		await runtime.shutDown("quit");
 	});

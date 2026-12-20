@@ -533,6 +533,29 @@ describe("worktree cleanup plan", () => {
 		}
 	});
 
+	it("reviews a canonical project group from a linked source under a configured root", async () => {
+		const repo = createRepo("pi-cleanup-linked-source-");
+		const parent = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cleanup-linked-"));
+		const linked = path.join(parent, "linked");
+		const baseDir = path.join(parent, "farm");
+		let setup: WorktreeSetup | undefined;
+		try {
+			git(repo, ["worktree", "add", "-b", "linked-source", linked]);
+			setup = await createWorktrees(linked, "linked-review", 1, { baseDir });
+			const manifestPath = path.join(linked, ".pi", "subagents", "artifacts", "handoff.json");
+			writeManifest({ repo: linked, manifestPath, setup });
+			const tree = setup.worktrees[0]!;
+			assert.equal(path.dirname(tree.path), path.join(baseDir, path.basename(repo)));
+			const plan = buildPlan({ repo: linked, worktreeBaseDir: baseDir });
+			assert.equal(plan.entries.find((entry) => entry.path === tree.path)?.decision, "remove");
+		} finally {
+			removeGeneratedWorktrees(repo, setup);
+			try { git(repo, ["worktree", "remove", "--force", linked]); } catch {}
+			fs.rmSync(parent, { recursive: true, force: true });
+			fs.rmSync(repo, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps dirty and unowned worktrees out of the removable set", async () => {
 		const repo = createRepo("pi-cleanup-plan-unknown-");
 		const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cleanup-plan-base-"));

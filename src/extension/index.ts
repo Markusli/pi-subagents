@@ -280,7 +280,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		return;
 	}
 	registerClefDecisions(pi);
-	const orchestrationMode = registerOrchestrationMode(pi);
 	let engineeringPolicy = readEngineeringPolicy();
 	installCompactionInterruptionCapture(AgentSession);
 	const runtimeRegistry = getRuntimeRegistry();
@@ -297,6 +296,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	const asyncByDefault = resolveAsyncByDefault(config);
 	const fleetViewEnabled = config.fleetView !== false;
 	const slashCommandsEnabled = config.enableSlashCommands !== false;
+	const orchestrationMode = registerOrchestrationMode(pi, slashCommandsEnabled);
 	// The detach shortcut is registered with the slash commands; a card must not advertise it when it is not.
 	const foregroundDetachShortcut = slashCommandsEnabled ? config.foregroundDetachShortcut : undefined;
 	const fleetViewPlacement = resolveFleetViewPlacement(config.fleetViewPlacement);

@@ -971,7 +971,6 @@ function updateRememberedForegroundChild(state: SubagentState, input: { runId: s
 	run.updatedAt = updatedAt;
 	const terminalStatus = resolveSubagentResultStatus(omitUndefinedProperties({
 		exitCode: input.result.exitCode,
-		...(input.result.acceptance?.status === "rejected" ? { success: false } : {}),
 		interrupted: input.result.interrupted,
 		detached: false,
 		processSignal: input.result.processSignal,
@@ -1040,6 +1039,14 @@ function updateRememberedForegroundChild(state: SubagentState, input: { runId: s
 		sessionFile: input.result.sessionFile,
 		sessionId: input.sessionId,
 		taskIndex: input.index,
+		...(input.result.acceptance ? {
+			results: [{
+				agent: input.result.agent,
+				success,
+				exitCode: input.result.exitCode,
+				acceptance: input.result.acceptance,
+			}],
+		} : {}),
 	});
 }
 
@@ -2096,6 +2103,13 @@ async function resumeAsyncRun(input: {
 		? discoveredAgents.map((agent) => applyIntercomBridgeToAgent(agent, intercomBridge))
 		: discoveredAgents;
 	const discoveredAgentConfig = discoveredAgents.find((agent) => agent.name === target.agent);
+	if (scope === "user" && discoveredAgentConfig?.source !== "user") {
+		return {
+			content: [{ type: "text", text: `Cannot resume: persisted agent '${target.agent}' is not an active user-owned role in the current scope.` }],
+			isError: true,
+			details: { mode: "management", results: [] },
+		};
+	}
 	const baseAgentConfig: AgentConfig | undefined = discoveredAgentConfig ?? (recoveryDescriptor ? {
 		name: recoveryDescriptor.agent,
 		description: "Persisted async recovery contract",
@@ -2615,7 +2629,6 @@ function createForegroundControlNotifier(data: Pick<ExecutionContextData, "contr
 export function foregroundResultIntercomStatus(result: SingleResult): ReturnType<typeof resolveSubagentResultStatus> {
 	return resolveSubagentResultStatus(omitUndefinedProperties({
 		exitCode: result.exitCode,
-		...(result.acceptance?.status === "rejected" ? { success: false } : {}),
 		interrupted: result.interrupted,
 		detached: result.detached,
 		processSignal: result.processSignal,

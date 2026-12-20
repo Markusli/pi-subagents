@@ -28,7 +28,7 @@ export interface OrchestrationMode {
 	applyPolicy(params: SubagentParamsLike, cwd: string): { params: SubagentParamsLike; error?: string };
 }
 
-export function registerOrchestrationMode(pi: ExtensionAPI): OrchestrationMode {
+export function registerOrchestrationMode(pi: ExtensionAPI, slashCommandsEnabled = true): OrchestrationMode {
 	let enabled = false;
 	const restrictToUserRoles = (params: SubagentParamsLike, cwd: string, additionalRoles: readonly string[] = []): SubagentParamsLike => {
 		const roles = [...new Set([
@@ -59,7 +59,7 @@ export function registerOrchestrationMode(pi: ExtensionAPI): OrchestrationMode {
 		ctx.ui.notify(`Pi orchestration mode ${enabled ? "ON" : "OFF"}`, "info");
 	};
 	pi.registerFlag("orchestrate", { description: "Start in explicit Pi orchestration mode", type: "boolean" });
-	pi.registerCommand("orchestrate", {
+	if (slashCommandsEnabled) pi.registerCommand("orchestrate", {
 		description: "Toggle mode or use /orchestrate on|off|status",
 		handler: async (args, ctx) => {
 			const action = (args ?? "").trim().toLowerCase();

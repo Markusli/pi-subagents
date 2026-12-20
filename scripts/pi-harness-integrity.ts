@@ -14,7 +14,7 @@ const LOCK_FILE = "pi-harness-lock.json";
 // separately, even if its public names happen to match.
 const REQUIRED: readonly [string, readonly RegExp[]][] = [
 	["src/extension/orchestration-mode.ts", [/registerCommand\("orchestrate"/, /registerFlag\("orchestrate"/, /capabilityCeiling/, /applyPolicy/]],
-	["src/extension/index.ts", [/registerOrchestrationMode\(pi\)/, /orchestrationMode\.applyPolicy/, /registerClefDecisions\(pi\)/, /readEngineeringPolicy\(\)/]],
+	["src/extension/index.ts", [/registerOrchestrationMode\(pi,\s*slashCommandsEnabled\)/, /orchestrationMode\.applyPolicy/, /registerClefDecisions\(pi\)/, /readEngineeringPolicy\(\)/]],
 	["src/extension/clef-decisions.ts", [/name: "clef_decide"/]],
 	["src/shared/engineering-policy.ts", [/ENGINEERING\.md/]],
 	["src/workflows/workflow-resources.ts", [/name: "reviewed-implementation"/, /name: "evidence-qualification"/]],

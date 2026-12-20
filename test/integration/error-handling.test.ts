@@ -280,8 +280,8 @@ describe("runSync error handling", { skip: !piAvailable ? "pi packages not avail
 
 	it("still emits open-tool attention when the child's command state cannot be read", async () => {
 		mockPi.onCall({ steps: [
-			{ jsonl: [{ type: "tool_execution_start", toolCallId: "long", toolName: "bash", args: { command: "sleep 2" } }] },
-			{ delay: 1600, jsonl: [{ type: "tool_execution_end", toolCallId: "long", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "long", toolName: "read", args: { path: "README.md" } }] },
+			{ delay: 1600, jsonl: [{ type: "tool_execution_end", toolCallId: "long", toolName: "read" }, events.toolResult("read", "done"), events.assistantMessage("Done")] },
 		] });
 		const runId = "foreground-unreadable-command-state";
 		const channelDir = childToolPlan.supervisorChannelDir(runId, "worker", 0);

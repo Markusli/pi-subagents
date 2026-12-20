@@ -34,6 +34,7 @@ const script = String.raw`
 		cwd: projectRoot, hasUI: false, model: undefined, isIdle() { return false; },
 		ui: { setWidget() {}, requestRender() {}, theme: { fg(_name, text) { return text; }, bg(_name, text) { return text; }, bold(text) { return text; } } },
 		sessionManager: {
+			getBranch() { return []; },
 			getSessionId() { return "shutdown-scope-session"; },
 			getSessionFile() { return parentSessionFile; },
 			getEntries() { return []; },

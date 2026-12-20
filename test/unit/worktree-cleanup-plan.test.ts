@@ -547,7 +547,7 @@ describe("worktree cleanup plan", () => {
 			const tree = setup.worktrees[0]!;
 			assert.equal(path.dirname(tree.path), path.join(baseDir, path.basename(repo)));
 			const plan = buildPlan({ repo: linked, worktreeBaseDir: baseDir });
-			assert.equal(plan.entries.find((entry) => entry.path === tree.path)?.decision, "remove");
+			assert.equal(plan.entries.find((entry) => fs.realpathSync.native(entry.path) === fs.realpathSync.native(tree.path))?.decision, "remove");
 		} finally {
 			removeGeneratedWorktrees(repo, setup);
 			try { git(repo, ["worktree", "remove", "--force", linked]); } catch {}

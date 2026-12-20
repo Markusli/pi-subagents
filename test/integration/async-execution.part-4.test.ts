@@ -1206,7 +1206,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.equal(result.success, true);
 		const rows = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 		const attention = rows.filter((row) => row.type === "subagent.control" && row.event?.reason === "tool_open_threshold");
-		assert.deepEqual(attention.map((row) => row.event.toolCallId), ["bash-first", "bash-second"]);
+		assert.deepEqual(attention.map((row) => row.event.toolCallId), ["read-first", "read-second"]);
 		// The mock child has no native command controller, so the notice must not offer command controls.
 		for (const row of attention) assert.doesNotMatch(row.noticeText, /"action":"command\.(status|yield|cancel)"/);
 	});

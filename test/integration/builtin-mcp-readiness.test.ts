@@ -35,6 +35,10 @@ rl.on("line", (line) => {
     else setTimeout(() => { record("initialized"); reply(message.id, { protocolVersion: message.params.protocolVersion, serverInfo: { name: "readiness-fixture", version: "1" }, capabilities: { tools: {} } }); }, Number(delay));
   } else if (message.method === "tools/list") reply(message.id, { tools });
   else if (message.method === "tools/call") reply(message.id, { content: [{ type: "text", text: "CALLED_" + message.params.name }] });
+  // Newer native MCP clients probe server/discover after a rejected initialize.
+  // This stateful fixture does not implement that method. Return Method not found
+  // for every unsupported request instead of simulating a hanging server.
+  else if (message.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" } }) + "\\n");
 });
 rl.on("close", () => { record("closed"); process.exit(0); });
 `);

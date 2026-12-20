@@ -1319,6 +1319,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 				steps: [{ agent: "runtime-writer", status: "paused", sessionFile }],
 			}, null, 2), "utf-8");
 			writeRecoveryDescriptor(asyncDir, runId, "runtime-writer", {
+				sessionFile,
 				model: "anthropic/claude-sonnet-4:high",
 				tools: ["bash", "write"],
 			});
@@ -1334,6 +1335,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 
 			assert.equal(result.isError, true);
 			assert.match(result.content[0]?.text ?? "", /not an active user-owned role/);
+			assert.equal(mockPi.callCount(), 0);
 		} finally {
 			fs.rmSync(asyncDir, { recursive: true, force: true });
 		}

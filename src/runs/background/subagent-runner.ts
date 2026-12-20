@@ -835,10 +835,14 @@ export async function runSingleStepInner(
 	// Derive from the pre-acceptance task so internal acceptance/recovery
 	// instructions never leak into the display name.
 	const childSessionName = step.sessionName ?? deriveChildSessionName({ agent: step.agent, task, label: step.label });
-	if (step.effectiveAcceptance && (step.runner?.type === "external-cli" || step.runner?.type === "external-job")) {
-		const acceptancePrompt = formatAcceptancePrompt(step.effectiveAcceptance, { reportOptional: isAgentContract(step.agentContract), structuredOutput: Boolean(step.structuredOutput?.acceptanceReportPath) });
-		if (acceptancePrompt) task = `${task}\n${acceptancePrompt}`;
-	}
+	// External CLI adapters receive the whole prompt as one task, so the acceptance
+	// protocol belongs there. An external-job provider owns the task contract and may
+	// consume it verbatim, so its task stays unchanged and the protocol rides in the
+	// system section (before the <Task> boundary) instead.
+	const externalAcceptancePrompt = step.effectiveAcceptance && (step.runner?.type === "external-cli" || step.runner?.type === "external-job")
+		? formatAcceptancePrompt(step.effectiveAcceptance, { reportOptional: isAgentContract(step.agentContract), structuredOutput: Boolean(step.structuredOutput?.acceptanceReportPath) })
+		: "";
+	if (externalAcceptancePrompt && step.runner?.type === "external-cli") task = `${task}\n${externalAcceptancePrompt}`;
 	const sessionEnabled = Boolean(step.sessionFile) || ctx.sessionEnabled;
 	const sessionDir = step.sessionFile ? undefined : ctx.sessionDir;
 
@@ -1040,7 +1044,7 @@ export async function runSingleStepInner(
 			provider: runner.provider,
 			options: runner.options,
 			cwd: step.cwd ?? ctx.cwd,
-			prompt: buildExternalCliPrompt(step.systemPrompt ?? "", task),
+			prompt: buildExternalCliPrompt(externalAcceptancePrompt ? `${step.systemPrompt ?? ""}\n${externalAcceptancePrompt}` : step.systemPrompt ?? "", task),
 			asyncDir: path.dirname(ctx.outputFile),
 			stepIndex: ctx.flatIndex,
 			runId: ctx.id,

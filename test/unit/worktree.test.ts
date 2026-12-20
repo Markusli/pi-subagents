@@ -390,10 +390,38 @@ console.log(JSON.stringify({ action: "created", branch, path: repo, created_bran
 				setup.worktrees[0]!.path,
 				path.join(baseDir, path.basename(repoDir), "pi-worktree-base-dir-0"),
 			);
+			assert.equal(resolveExpectedWorktreeAgentCwd(repoDir, "base-dir", 0, baseDir), setup.worktrees[0]!.path);
 			assert.ok(fs.existsSync(baseDir), "configured base directory should be created");
 		} finally {
 			if (setup) cleanupWorktrees(setup);
 			cleanupRepo(repoDir, baseDir);
+		}
+	});
+
+	it("groups native worktrees by the primary repository for a linked source checkout", async () => {
+		const repoDir = createRepo("pi-worktree-linked-source-");
+		const linkedParent = fs.mkdtempSync(path.join(os.tmpdir(), "pi-worktree-linked-"));
+		const linkedDir = path.join(linkedParent, "linked-checkout");
+		const nestedDir = path.join(linkedDir, "packages", "app");
+		const baseDir = path.join(linkedParent, "base");
+		let setup: WorktreeSetup | undefined;
+		try {
+			fs.mkdirSync(path.join(repoDir, "packages", "app"), { recursive: true });
+			fs.writeFileSync(path.join(repoDir, "packages", "app", "index.ts"), "export const value = 1;\n", "utf-8");
+			git(repoDir, ["add", "-A"]);
+			git(repoDir, ["commit", "-m", "add nested dir"]);
+			git(repoDir, ["worktree", "add", "-b", "linked-source", linkedDir]);
+
+			setup = await createWorktrees(nestedDir, "linked-group", 1, { baseDir });
+			const worktree = setup.worktrees[0]!;
+			assert.equal(worktree.path, path.join(baseDir, path.basename(repoDir), "pi-worktree-linked-group-0"));
+			assert.equal(worktree.agentCwd, path.join(worktree.path, "packages", "app"));
+			assert.equal(resolveExpectedWorktreeAgentCwd(nestedDir, "linked-group", 0, baseDir), worktree.agentCwd);
+		} finally {
+			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
+			try { git(repoDir, ["worktree", "remove", "--force", linkedDir]); } catch {}
+			cleanupRepo(repoDir, baseDir);
+			fs.rmSync(linkedParent, { recursive: true, force: true });
 		}
 	});
 
@@ -976,6 +1004,86 @@ process.stdout.write("corrupt external diff output\\n");
 			assert.equal(discarded.state, "complete");
 			setup = undefined;
 		} finally {
+			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
+			cleanupRepo(repoDir);
+		}
+	});
+
+	it("preserves ignored worktree content that a captured patch does not represent", async () => {
+		const repoDir = createRepo("pi-worktree-ignored-");
+		fs.writeFileSync(path.join(repoDir, ".gitignore"), "node_modules/\n*.local\n", "utf-8");
+		git(repoDir, ["add", "-A"]);
+		git(repoDir, ["commit", "-m", "ignore local files"]);
+		let setup: WorktreeSetup | undefined;
+		try {
+			setup = await createWorktrees(repoDir, "ignored", 1);
+			const worktree = setup.worktrees[0]!;
+			fs.writeFileSync(path.join(worktree.path, "tracked.txt"), "captured\n", "utf-8");
+			fs.writeFileSync(path.join(worktree.path, "notes.local"), "unexplained\n", "utf-8");
+			const diffs = diffWorktrees(setup, ["worker"], path.join(repoDir, "artifacts", "ignored"));
+			assert.equal(diffs[0]?.error, undefined);
+			const handoffManifestPath = path.join(repoDir, "artifacts", "handoff.json");
+			fs.writeFileSync(handoffManifestPath, JSON.stringify({
+				version: 1,
+				groups: [{ children: [{ patch: { path: diffs[0]!.patchPath } }] }],
+			}), "utf-8");
+
+			const cleanup = cleanupWorktrees(setup, { kind: "preserve", capturedDiffs: diffs, handoffManifestPath });
+			assert.equal(cleanup.state, "partial");
+			assert.equal(cleanup.tasks[0]?.preserved, true);
+			assert.match(cleanup.tasks[0]?.reason ?? "", /ignored files/);
+			assert.equal(fs.existsSync(worktree.path), true);
+			assert.equal(fs.readFileSync(path.join(worktree.path, "notes.local"), "utf-8"), "unexplained\n");
+
+			const unconfirmed = cleanupWorktrees(setup, { kind: "discard", authorization: { kind: "policy" } });
+			assert.equal(unconfirmed.state, "partial");
+			assert.match(unconfirmed.tasks[0]?.reason ?? "", /confirmation/);
+			assert.equal(fs.existsSync(worktree.path), true);
+			assert.equal(fs.readFileSync(path.join(worktree.path, "notes.local"), "utf-8"), "unexplained\n");
+
+			const discarded = cleanupWorktrees(setup, { kind: "discard", authorization: { kind: "confirmed" } });
+			assert.equal(discarded.state, "complete");
+			assert.equal(fs.existsSync(worktree.path), false);
+			setup = undefined;
+		} finally {
+			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
+			cleanupRepo(repoDir);
+		}
+	});
+
+	it("retains a worktree whose declared synthetic path cannot be removed", { skip: hookScriptSkip }, async () => {
+		const repoDir = createRepo("pi-worktree-synthetic-failure-");
+		const hookPath = createHookScript(repoDir, "synthetic-failure.mjs", `process.stdout.write(JSON.stringify({ syntheticPaths: [".venv"] }));`);
+		let setup: WorktreeSetup | undefined;
+		let syntheticDir: string | undefined;
+		try {
+			setup = await createWorktrees(repoDir, "synthetic-failure", 1, { setupHook: { hookPath } });
+			const worktree = setup.worktrees[0]!;
+			fs.writeFileSync(path.join(worktree.path, "tracked.txt"), "captured\n", "utf-8");
+			const diffs = diffWorktrees(setup, ["worker"], path.join(repoDir, "artifacts", "synthetic-failure"));
+			assert.equal(diffs[0]?.error, undefined);
+			const handoffManifestPath = path.join(repoDir, "artifacts", "handoff.json");
+			fs.writeFileSync(handoffManifestPath, JSON.stringify({
+				version: 1,
+				groups: [{ children: [{ patch: { path: diffs[0]!.patchPath } }] }],
+			}), "utf-8");
+
+			syntheticDir = path.join(worktree.path, ".venv");
+			fs.mkdirSync(syntheticDir, { recursive: true });
+			fs.writeFileSync(path.join(syntheticDir, "state.txt"), "real content\n", "utf-8");
+			fs.chmodSync(syntheticDir, 0o500);
+
+			const cleanup = cleanupWorktrees(setup, { kind: "preserve", capturedDiffs: diffs, handoffManifestPath });
+			assert.equal(cleanup.state, "partial");
+			assert.equal(cleanup.tasks[0]?.preserved, true);
+			assert.match(cleanup.tasks[0]?.reason ?? "", /synthetic path cleanup failed/);
+			assert.equal(fs.existsSync(worktree.path), true);
+			assert.equal(fs.readFileSync(path.join(syntheticDir, "state.txt"), "utf-8"), "real content\n");
+			assert.notEqual(git(repoDir, ["branch", "--list", worktree.branch]), "");
+		} finally {
+			if (syntheticDir) {
+				try { fs.chmodSync(syntheticDir, 0o700); } catch {}
+			}
 			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
 			cleanupRepo(repoDir);
 		}

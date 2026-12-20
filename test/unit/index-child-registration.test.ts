@@ -583,7 +583,7 @@ describe("subagent extension child mode", () => {
 			}
 		};
 		const defaults = register({});
-		assert.ok(defaults.commands.includes("run") && defaults.commands.includes("subagents-watchdog") && defaults.commands.includes("prompt-workflow"));
+		assert.ok(defaults.commands.includes("run") && defaults.commands.includes("subagents-watchdog") && defaults.commands.includes("prompt-workflow") && defaults.commands.includes("orchestrate"));
 		assert.deepEqual(defaults.shortcuts, ["ctrl+alt+d"]);
 		const disabled = register({ enableSlashCommands: false });
 		assert.deepEqual(disabled.commands, []);
@@ -1720,10 +1720,11 @@ describe("subagent extension child mode", () => {
 			for (const handler of handlers.get("session_start")) await handler({ reason }, ctx);
 			await new Promise((resolve) => setTimeout(resolve, 100));
 			if (sent.length !== 1) throw new Error("expected one recovery wake, got " + sent.length);
-			if (sent[0].options?.triggerTurn !== false) throw new Error("recovered completion notice was not appended safely");
-			if (userMessages.length !== 1 || userMessages[0].message !== "Subagent updates above." || userMessages[0].options?.deliverAs !== "steer") {
-				throw new Error("recovered completion did not wake the idle parent through the normal prompt lifecycle");
+			// Current Pi starts idle parents directly through the native custom-message wake.
+			if (sent[0].options?.triggerTurn !== true || sent[0].message.customType !== "subagent-notify" || sent[0].message.details?.runs?.[0]?.runId !== resultId) {
+				throw new Error("recovered completion did not wake the idle parent with its owned result");
 			}
+			if (userMessages.length !== 0) throw new Error("recovered completion issued a redundant user-message wake");
 			for (const handler of handlers.get("session_shutdown")) await handler({ reason: "quit" });
 		`;
 

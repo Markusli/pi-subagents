@@ -682,8 +682,19 @@ function resolveWorktreeDedicatedRoot(configuredBaseDir: string | undefined, rep
 	return expanded;
 }
 
-function buildNativeProjectPath(dedicatedRoot: string, repoRoot: string): string {
-	return path.join(dedicatedRoot, path.basename(repoRoot));
+/**
+ * Primary worktree of the repository that owns `cwd`. Git lists the main
+ * worktree first, so every linked checkout of one repository resolves to the
+ * same root and groups its native worktrees under one project folder.
+ */
+function parsePrimaryWorktreePath(list: string, cwd: string): string {
+	const line = list.split("\0").find((candidate) => candidate.startsWith("worktree "));
+	if (!line) throw new Error(`could not resolve the primary worktree of the repository containing ${cwd}`);
+	return normalizeComparableCwd(line.slice("worktree ".length));
+}
+
+function buildNativeProjectPath(dedicatedRoot: string, primaryRepoRoot: string): string {
+	return path.join(dedicatedRoot, path.basename(primaryRepoRoot));
 }
 
 /**
@@ -691,17 +702,17 @@ function buildNativeProjectPath(dedicatedRoot: string, repoRoot: string): string
  * the leaf inside it. Must only run after `assertSafeWorktreeLocation` accepted
  * the planned leaf — an unsafe base must never be materialized on disk.
  */
-function ensureProjectWorktreeDir(dedicatedRoot: string, repoRoot: string): void {
+function ensureProjectWorktreeDir(projectPath: string): void {
 	try {
-		fs.mkdirSync(buildNativeProjectPath(dedicatedRoot, repoRoot), { recursive: true });
+		fs.mkdirSync(projectPath, { recursive: true });
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`failed to create worktree base directory ${dedicatedRoot}: ${message}`);
+		throw new Error(`failed to create worktree project directory ${projectPath}: ${message}`);
 	}
 }
 
-function buildNativeWorktreePath(dedicatedRoot: string, repoRoot: string, runId: string, index: number): string {
-	return path.join(buildNativeProjectPath(dedicatedRoot, repoRoot), `pi-worktree-${sanitizeWorktreePathComponent(runId, 120)}-${index}`);
+function buildNativeWorktreePath(projectPath: string, runId: string, index: number): string {
+	return path.join(projectPath, `pi-worktree-${sanitizeWorktreePathComponent(runId, 120)}-${index}`);
 }
 
 function isPathInside(parent: string, child: string): boolean {
@@ -716,10 +727,10 @@ function isStrictChildPath(parent: string, child: string): boolean {
 }
 
 /** Fail closed before `git worktree add`: reject unsafe planned/realpath locations. */
-function assertSafeWorktreeLocation(worktreePath: string, repoRoot: string, dedicatedRoot: string): void {
+function assertSafeWorktreeLocation(worktreePath: string, repoRoot: string, projectPath: string): void {
 	const resolvedLeaf = normalizeComparableCwd(worktreePath);
 	const resolvedRepoRoot = normalizeComparableCwd(repoRoot);
-	const projectDir = normalizeComparableCwd(buildNativeProjectPath(dedicatedRoot, repoRoot));
+	const projectDir = normalizeComparableCwd(projectPath);
 	const repoParent = normalizeComparableCwd(path.dirname(resolvedRepoRoot));
 	const leafParent = normalizeComparableCwd(path.dirname(resolvedLeaf));
 	const extensionsDir = normalizeComparableCwd(path.join(getAgentDir(), "extensions"));
@@ -754,8 +765,12 @@ export function resolveExpectedWorktreeAgentCwd(cwd: string, runId: string, inde
 	const cwdRelative = resolveRepoCwdRelative(cwd);
 	const repoRoot = runGitChecked(cwd, ["rev-parse", "--show-toplevel"]).trim();
 	const dedicatedRoot = resolveWorktreeDedicatedRoot(baseDir, repoRoot);
-	const worktreePath = buildNativeWorktreePath(dedicatedRoot, repoRoot, runId, index);
-	assertSafeWorktreeLocation(worktreePath, repoRoot, dedicatedRoot);
+	const primaryRepoRoot = hasConfiguredWorktreeBaseDir(baseDir)
+		? parsePrimaryWorktreePath(runGitChecked(cwd, ["worktree", "list", "--porcelain", "-z"]), cwd)
+		: repoRoot;
+	const projectPath = buildNativeProjectPath(dedicatedRoot, primaryRepoRoot);
+	const worktreePath = buildNativeWorktreePath(projectPath, runId, index);
+	assertSafeWorktreeLocation(worktreePath, repoRoot, projectPath);
 	return cwdRelative ? path.join(worktreePath, cwdRelative) : worktreePath;
 }
 
@@ -943,14 +958,14 @@ async function createNativeWorktree(
 	baseCommit: string,
 	setupHook: ResolvedWorktreeSetupHook | undefined,
 	agent: string | undefined,
-	dedicatedRoot: string,
+	projectPath: string,
 	labels: Array<string | undefined> | undefined,
 	tasks: Array<string | undefined> | undefined,
 	branchPrefix: string | undefined,
 ): Promise<WorktreeInfo> {
 	const naming = buildWorktreeNaming({ runId, index, agent, label: labels?.[index], task: tasks?.[index], branchPrefix });
-	const worktreePath = buildNativeWorktreePath(dedicatedRoot, toplevel, runId, index);
-	assertSafeWorktreeLocation(worktreePath, toplevel, dedicatedRoot);
+	const worktreePath = buildNativeWorktreePath(projectPath, runId, index);
+	assertSafeWorktreeLocation(worktreePath, toplevel, projectPath);
 	// Absence is required before claiming any partial artifacts from this attempt.
 	const branch = await tx.git(toplevel, ["show-ref", "--verify", "--quiet", `refs/heads/${naming.requestedBranch}`], [0, 1]);
 	let pathExists = false;
@@ -958,7 +973,7 @@ async function createNativeWorktree(
 	catch (error) { if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error; }
 	if (branch.status !== 1 || pathExists) throw new Error(`worktree path or branch already exists: ${worktreePath}, ${naming.requestedBranch}`);
 	tx.attempt(index, naming.requestedBranch, worktreePath);
-	ensureProjectWorktreeDir(dedicatedRoot, toplevel);
+	ensureProjectWorktreeDir(projectPath);
 	const recordedBaseDir = normalizeComparableCwd(path.dirname(worktreePath));
 	await tx.git(toplevel, ["worktree", "add", worktreePath, "-b", naming.requestedBranch, baseCommit]);
 	const worktree: WorktreeInfo = {
@@ -1196,51 +1211,50 @@ function cleanupSingleWorktree(
 	worktree: WorktreeInfo,
 	intent: WorktreeCleanupIntent,
 ): WorktreeCleanupTask {
+	const task: WorktreeCleanupTask = {
+		index: worktree.index,
+		path: worktree.path,
+		branch: worktree.branch,
+		...(worktree.provider ? { provider: worktree.provider } : {}),
+		...(worktree.naming ? { naming: worktree.naming } : {}),
+		...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
+		worktreeRemoved: false,
+		branchRemoved: false,
+	};
+	const preserve = (reason: string, errors?: string[]): WorktreeCleanupTask => ({
+		...task,
+		preserved: true,
+		reason,
+		...(errors?.length ? { errors } : {}),
+	});
 	const errors: string[] = [];
-	let worktreeRemoved = false;
-	let branchRemoved = false;
 	let keptBranchTip: string | undefined;
-	if (intent.kind === "preserve" && intent.cleanupBlocker) {
-		return {
-			index: worktree.index,
-			path: worktree.path,
-			branch: worktree.branch,
-			...(worktree.provider ? { provider: worktree.provider } : {}),
-			...(worktree.naming ? { naming: worktree.naming } : {}),
-			...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
-			worktreeRemoved: false,
-			branchRemoved: false,
-			preserved: true,
-			reason: intent.cleanupBlocker,
-		};
-	}
+	if (intent.kind === "preserve" && intent.cleanupBlocker) return preserve(intent.cleanupBlocker);
 	if (intent.kind !== "setup-rollback") {
 		try {
 			removeSyntheticPathsBeforeDiff(worktree);
 		} catch (error) {
-			errors.push(`synthetic path cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+			// A declared synthetic path that is still present may hold real content,
+			// so the remaining inspection is not a safety proof for removal.
+			const reason = `synthetic path cleanup failed: ${error instanceof Error ? error.message : String(error)}`;
+			return preserve(reason, [reason]);
 		}
-		const status = runGit(worktree.path, ["status", "--porcelain"]);
+		const status = runGit(worktree.path, ["status", "--porcelain", "--ignored"]);
 		const baseDiff = runGit(worktree.path, ["diff", "--quiet", ...MACHINE_DIFF_OPTIONS, setup.baseCommit, "--"]);
 		if (status.status !== 0 || (baseDiff.status !== 0 && baseDiff.status !== 1)) {
 			const reason = status.status !== 0
 				? status.stderr.trim() || status.stdout.trim() || "git status failed"
 				: baseDiff.stderr.trim() || baseDiff.stdout.trim() || "git diff check failed";
-			return {
-				index: worktree.index,
-				path: worktree.path,
-				branch: worktree.branch,
-				...(worktree.provider ? { provider: worktree.provider } : {}),
-				...(worktree.naming ? { naming: worktree.naming } : {}),
-				...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
-				worktreeRemoved: false,
-				branchRemoved: false,
-				preserved: true,
-				reason: "cleanup safety check failed",
-				errors: [...errors, `cleanup refused: ${reason}`],
-			};
+			return preserve("cleanup safety check failed", [`cleanup refused: ${reason}`]);
 		}
-		const hasWork = status.stdout.trim().length > 0 || baseDiff.status === 1;
+		const statusLines = status.stdout.split("\n").filter((line) => line.trim().length > 0);
+		const hasWork = statusLines.length > 0 || baseDiff.status === 1;
+		// Patch capture ignores ignored paths, so a captured patch can never account
+		// for the content they hold; only an explicit discard may remove it.
+		if (intent.kind === "preserve" && statusLines.some((line) => line.startsWith("!!"))) {
+			const reason = "worktree contains ignored files that a captured handoff patch does not represent";
+			return preserve(reason, [`cleanup refused: ${reason}; preserved ${worktree.path}`]);
+		}
 		if (hasWork && intent.kind === "preserve") {
 			const captured = (intent.capturedDiffs ?? setup.capturedDiffs)?.find((diff) => diff.index === worktree.index);
 			let patchValidationError: string | undefined;
@@ -1262,19 +1276,7 @@ function cleanupSingleWorktree(
 				const reason = patchValidationError
 					? `captured handoff patch failed validation: ${patchValidationError}`
 					: "worktree contains changes that are not represented by a captured handoff patch";
-				return {
-					index: worktree.index,
-					path: worktree.path,
-					branch: worktree.branch,
-					...(worktree.provider ? { provider: worktree.provider } : {}),
-					...(worktree.naming ? { naming: worktree.naming } : {}),
-					...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
-					worktreeRemoved: false,
-					branchRemoved: false,
-					preserved: true,
-					reason,
-					errors: [...errors, `cleanup refused: ${reason}; preserved ${worktree.path}`],
-				};
+				return preserve(reason, [`cleanup refused: ${reason}; preserved ${worktree.path}`]);
 			}
 		}
 		if (hasWork && intent.kind === "discard") {
@@ -1284,29 +1286,17 @@ function cleanupSingleWorktree(
 				const reason = decision === "forbid"
 					? "authority policy forbids worktree discard"
 					: "worktree discard requires explicit user confirmation";
-				return {
-					index: worktree.index,
-					path: worktree.path,
-					branch: worktree.branch,
-					...(worktree.provider ? { provider: worktree.provider } : {}),
-					...(worktree.naming ? { naming: worktree.naming } : {}),
-					...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
-					worktreeRemoved: false,
-					branchRemoved: false,
-					preserved: true,
-					reason,
-					errors: [...errors, `cleanup refused: ${reason}; preserved ${worktree.path}`],
-				};
+				return preserve(reason, [`cleanup refused: ${reason}; preserved ${worktree.path}`]);
 			}
 		}
 	}
 	try {
 		runGitChecked(setup.cwd, ["worktree", "remove", "--force", worktree.path]);
-		worktreeRemoved = true;
+		task.worktreeRemoved = true;
 	} catch (error) {
 		errors.push(`worktree removal failed: ${error instanceof Error ? error.message : String(error)}`);
 	}
-	if (worktreeRemoved) {
+	if (task.worktreeRemoved) {
 		let deleteBranch = true;
 		if (intent.kind === "preserve") {
 			// The handoff patch keeps the child's content but not its commits, so a branch holding the only copy of them stays.
@@ -1327,21 +1317,14 @@ function cleanupSingleWorktree(
 		if (deleteBranch) {
 			try {
 				runGitChecked(setup.cwd, ["branch", "-D", worktree.branch]);
-				branchRemoved = true;
+				task.branchRemoved = true;
 			} catch (error) {
 				errors.push(`branch removal failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		}
 	}
 	return {
-		index: worktree.index,
-		path: worktree.path,
-		branch: worktree.branch,
-		...(worktree.provider ? { provider: worktree.provider } : {}),
-		...(worktree.naming ? { naming: worktree.naming } : {}),
-		...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
-		worktreeRemoved,
-		branchRemoved,
+		...task,
 		...(keptBranchTip ? { keptBranchTip } : {}),
 		...(errors.length ? { errors } : {}),
 	};
@@ -1434,6 +1417,11 @@ async function allocateWorktrees(tx: SetupTransaction, cwd: string, runId: strin
 	const dedicatedRoot = provider === "native"
 		? resolveWorktreeDedicatedRoot(options?.baseDir, repo.toplevel, (options?.provider ?? DEFAULT_WORKTREE_PROVIDER) === "auto")
 		: undefined;
+	const projectPath = dedicatedRoot === undefined
+		? undefined
+		: buildNativeProjectPath(dedicatedRoot, hasConfiguredWorktreeBaseDir(options?.baseDir)
+			? parsePrimaryWorktreePath(await tx.gitChecked(repo.toplevel, ["worktree", "list", "--porcelain", "-z"]), repo.toplevel)
+			: repo.toplevel);
 	const worktrees = tx.progress.setup.worktrees;
 
 	try {
@@ -1448,7 +1436,7 @@ async function allocateWorktrees(tx: SetupTransaction, cwd: string, runId: strin
 					repo.baseCommit,
 					setupHook,
 					options?.agents?.[index],
-					dedicatedRoot!,
+					projectPath!,
 					options?.labels,
 					options?.tasks,
 					branchPrefix,

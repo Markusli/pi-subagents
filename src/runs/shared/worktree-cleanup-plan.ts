@@ -247,9 +247,10 @@ export function resolveCleanupRepoRoot(repo: string): string {
 	return realpathExisting(toplevel);
 }
 
-function resolveCleanupBaseDir(repoRoot: string, configuredBaseDir: string | undefined): string {
+function resolveCleanupBaseDir(repoRoot: string, configuredBaseDir: string | undefined, primaryRepoRoot: string): string {
 	const raw = configuredBaseDir ?? process.env.PI_SUBAGENTS_WORKTREE_DIR;
 	let dedicatedRoot: string;
+	let projectRoot = repoRoot;
 	if (raw === undefined || (configuredBaseDir === undefined && !raw.trim())) {
 		dedicatedRoot = path.join(path.dirname(repoRoot), "worktrees");
 	} else {
@@ -257,8 +258,9 @@ function resolveCleanupBaseDir(repoRoot: string, configuredBaseDir: string | und
 		if (!trimmed) throw new Error("worktree base directory cannot be empty");
 		const expanded = trimmed.startsWith("~/") ? path.join(os.homedir(), trimmed.slice(2)) : trimmed;
 		dedicatedRoot = path.isAbsolute(expanded) ? expanded : path.resolve(repoRoot, expanded);
+		projectRoot = primaryRepoRoot;
 	}
-	return path.resolve(path.join(dedicatedRoot, path.basename(repoRoot)));
+	return path.resolve(path.join(dedicatedRoot, path.basename(projectRoot)));
 }
 
 function cleanupContainmentInvalid(repoRoot: string, projectDir: string): boolean {
@@ -763,9 +765,9 @@ export function buildWorktreeCleanupPlan(input: BuildWorktreeCleanupPlanInput): 
 	const repoRoot = resolveCleanupRepoRoot(input.repo);
 	const now = input.now ?? Date.now();
 	if (!Number.isFinite(now)) throw new Error("worktree cleanup plan timestamp must be finite");
-	const baseDir = resolveCleanupBaseDir(repoRoot, input.worktreeBaseDir);
-	const containmentInvalid = cleanupContainmentInvalid(repoRoot, baseDir);
 	const gitRecords = listGitWorktrees(repoRoot);
+	const baseDir = resolveCleanupBaseDir(repoRoot, input.worktreeBaseDir, gitRecords[0]?.path ?? repoRoot);
+	const containmentInvalid = cleanupContainmentInvalid(repoRoot, baseDir);
 	const targetHead = runGitChecked(repoRoot, ["rev-parse", "HEAD"]);
 	const rootPath = comparablePath(repoRoot);
 	const metadata = loadMetadata(input, repoRoot);
